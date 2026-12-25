@@ -3,6 +3,8 @@ name: Tests
 on:
   push:
     branches: [main]
+    # When only documents change, there's nothing to test.
+    paths-ignore: [README.md, CHANGELOG.md, CONTRIBUTING.md, INSTALL_WITH_AI.md, SECURITY.md, LICENSE, 'docs/**', '.github/ISSUE_TEMPLATE/**']
   pull_request:
   workflow_dispatch:
   schedule:
@@ -24,7 +26,8 @@ jobs:
         include:
           - { name: Ubuntu, system: ubuntu-latest }
           - { name: Windows, system: windows-latest }
-          - { name: macOS, system: macos-latest }
+          # GitHub often has no free Mac with an Apple chip. The mod doesn't depend on the chip.
+          - { name: macOS, system: macos-26-intel }
           - { name: Debian, system: ubuntu-latest, container: 'debian:stable', setup: 'apt-get update && apt-get install -y git nodejs npm procps' }
           - { name: Fedora, system: ubuntu-latest, container: 'fedora:latest', setup: 'dnf install -y git nodejs npm procps-ng' }
           - { name: Arch Linux, system: ubuntu-latest, container: 'archlinux:latest', setup: 'pacman -Syu --noconfirm git nodejs npm procps-ng' }

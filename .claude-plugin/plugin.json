@@ -1,0 +1,27 @@
+{
+  "name": "subagent-switch",
+  "displayName": "Subagent Switch",
+  "version": "1.0.0",
+  "description": "One click switches Claude Code's subagents between Claude and Gemini. Gemini runs through Google's own Antigravity CLI, on your own Google plan. No API key.",
+  "author": {
+    "name": "elz90",
+    "url": "https://github.com/elz90"
+  },
+  "homepage": "https://github.com/elz90/subagent-switch",
+  "repository": "https://github.com/elz90/subagent-switch",
+  "documentationUrl": "https://github.com/elz90/subagent-switch#readme",
+  "supportUrl": "https://github.com/elz90/subagent-switch/issues",
+  "license": "MIT",
+  "engines": {
+    "claude-code": ">=2.1.333"
+  },
+  "keywords": [
+    "subagents",
+    "gemini",
+    "antigravity",
+    "agy",
+    "mod",
+    "delegation"
+  ],
+  "types": "./types/index.d.ts"
+}

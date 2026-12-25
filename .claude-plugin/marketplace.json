@@ -1,0 +1,14 @@
+{
+  "name": "subagent-switch",
+  "description": "One click switches Claude Code's subagents between Claude and Gemini.",
+  "owner": {
+    "name": "elz90"
+  },
+  "plugins": [
+    {
+      "name": "subagent-switch",
+      "source": "./",
+      "description": "One click switches Claude Code's subagents between Claude and Gemini."
+    }
+  ]
+}

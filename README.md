@@ -61,7 +61,7 @@ Then open a new terminal and run `agy login`. Your browser opens, and you sign i
 
 **2. Add the switch to Claude Code.**
 
-- **Desktop app:** click **Plugins** in the sidebar, then **Add** → **Add marketplace** → **Add from a repository**. Enter `elz90/subagent-switch` and click **Sync**. Then add **Subagent Switch** from the list.
+- **Desktop app:** click **Plugins** in the sidebar, then **Add** → **Add marketplace** → **Add from a repository**. Type `elz90/subagent-switch`, click the line **Use "elz90/subagent-switch"** below it, and then **Sync**. Next to **Subagent Switch**, click **Add to this computer** and **Continue**.
 - **VS Code:** type `/plugins` into Claude Code. On the **Marketplaces** tab, add `elz90/subagent-switch`. Then install **Subagent Switch** on the **Plugins** tab.
 - **Terminal:** type this into Claude Code:
 
@@ -195,7 +195,9 @@ The [automatic tests](https://github.com/elz90/subagent-switch/actions/workflows
 
 ## Update or remove it
 
-The easiest way: tell Claude *"Update the Subagent Switch plugin"*, or *"Remove"* it. In the desktop app you also find it under **Plugins** in the sidebar, and in VS Code under `/plugins`. In a terminal:
+The easiest way: tell Claude *"Update the Subagent Switch plugin"*, or *"Remove"* it.
+
+You can also turn it off or remove it yourself. In the desktop app, click **Plugins** in the sidebar and **Show all** next to **Your plugins**, and open the **⋯** menu of Subagent Switch. In VS Code, type `/plugins`. In a terminal:
 
 ```bash
 claude plugin update subagent-switch@subagent-switch

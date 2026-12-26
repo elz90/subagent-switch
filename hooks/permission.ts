@@ -226,12 +226,17 @@ async function judgeLook($: EngineInterface, text: string, cwd: string, mode: st
   const isFree = mode === 'auto'
   // Only the shell knows what a variable stands for.
   if (!isFree && /[$`]|\{[^}]*,/.test(text.replace(/'[^']*'/g, ''))) return { decision: 'ask', isForPerson: true }
+  const { isWindows } = await places($)
   let ask: Verdict | undefined
   for (const file_path of filesIn(text, cwd)) {
     const { decision, reason, rule } = await check($, 'Read', { file_path })
     if (decision === 'deny') return { decision, reason }
     if (decision === 'ask' && rule) return byRule(rule)
-    if (decision === 'ask' && !isFree) ask = { decision, reason: `It reads ${file_path}, outside the project.`, isForPerson: true }
+    // Claude Code also asks about files of the project if the path to it has a short name of
+    // Windows' in it, as `C:/Users/JOHNSM~1` has.
+    if (decision === 'ask' && !isFree && !(await isOrdinaryFile($, file_path, cwd, isWindows))) {
+      ask = { decision, reason: `It reads ${file_path}, which may be outside the project.`, isForPerson: true }
+    }
   }
   return ask ?? { decision: 'allow' }
 }
@@ -305,8 +310,9 @@ const isWhole = (path: string) => /^(?:[A-Za-z]:|[\\/~])/.test(path)
 function within(path: string, folder: string, isWindows: boolean) {
   const [file = '', base = ''] = [path, folder].map(each => (isWindows ? slashes(each).toLowerCase() : each).replace(/\/+$/, ''))
   const inside = file.startsWith(`${base}/`) ? file.slice(base.length + 1) : undefined
-  // Windows also knows `.git` as `GIT~1`.
-  return inside === undefined || /(?:^|\/)\.{0,2}\/|(?:^|\/)\.{1,2}$|~\d/.test(inside) ? undefined : inside
+  // Windows also knows `.git` as `GIT~1`, `.git.` and `.git::$INDEX_ALLOCATION`.
+  const isOdd = (name: string) => /^\.{0,2}$/.test(name) || (isWindows && /~\d|:|[. ]$/.test(name))
+  return inside?.split('/').some(isOdd) ? undefined : inside
 }
 
 /** What the person's rules say about a tool of agy's MCP servers, named as Claude would know it. */

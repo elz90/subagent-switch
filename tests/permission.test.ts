@@ -249,7 +249,7 @@ const NOTES = '/home/me/.gemini/antigravity-cli'
 for (const [mode, kind, path, answer, asked] of [
   // In auto mode: the project's own files are free, but not those that steer other programs.
   ['auto', 'edit', '/work/src/a.ts', 'y', 0], ['auto', 'edit', 'src/a.ts', 'y', 0], ['auto', 'edit', '/work/.github/workflows/ci.yml', 'y', 0], ['auto', 'edit', '/extra/a.ts', 'y', 0],
-  ['auto', 'edit', '/work/.git/hooks/pre-commit', 'n', 1], ['auto', 'edit', '/work/app/.Claude/settings.json', 'n', 1], ['auto', 'edit', '/work/.npmrc', 'n', 1], ['auto', 'edit', '/work/GIT~1/hooks/x', 'n', 1],
+  ['auto', 'edit', '/work/.git/hooks/pre-commit', 'n', 1], ['auto', 'edit', '/work/app/.Claude/settings.json', 'n', 1], ['auto', 'edit', '/work/.npmrc', 'n', 1], ['auto', 'edit', '/work/a//b.ts', 'n', 1], ['auto', 'edit', '/work/what:ever~1.', 'y', 0],
   ['auto', 'edit', '/etc/hosts', 'n', 1], ['auto', 'edit', '/workshop/a.ts', 'n', 1], ['auto', 'edit', '/work/../etc/hosts', 'n', 1], ['auto', 'edit', '/work/link/a.ts', 'n', 1],
   ['auto', 'read', '/etc/hosts', 'y', 0], ['auto', 'read', '//server/share/x', 'n', 1],
   // agy's own notes are nobody else's business.
@@ -260,6 +260,14 @@ for (const [mode, kind, path, answer, asked] of [
     const seen = session(on, { mode, links: { '/work/link/a.ts': '/home/me/.ssh/config' }, rounds: [oneStep(file(kind, path), RULE)], says: { [path]: { decision: 'ask' } } })
     await $.tool.call(callOf((await first($)).chunks) as never)
     expect([seen.answers[0], seen.asked.length]).toEqual([answer, asked])
+  })
+}
+
+for (const [path, answer] of [['/work/src/a.ts', 'y'], ['\\\\work\\src\\A.ts'.slice(1), 'y'], ['/work/GIT~1/hooks/x', 'n'], ['/work/.git./hooks/x', 'n'], ['/work/.git::$INDEX_ALLOCATION/hooks/x', 'n'], ['/work/.git /hooks/x', 'n']] as const) {
+  test(`in auto mode on Windows, ${path} is ${answer === 'y' ? 'a file of the project' : 'spelled to deceive'}`, async ($, on) => {
+    const seen = session(on, { isWindows: true, files: { 'C:/Users/me/AppData/Local/agy/bin/agy.exe': '' }, mode: 'auto', rounds: [oneStep(file('edit', path), RULE)], says: { [path]: { decision: 'ask' } } })
+    await $.tool.call(callOf((await first($)).chunks) as never)
+    expect(seen.answers[0]).toBe(answer)
   })
 }
 

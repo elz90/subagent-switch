@@ -34,7 +34,9 @@ function computer(name, folder = 'work') {
   mkdirSync(work, { recursive: true })
   writeFileSync(join(cfg, 'subagent-switch', 'config.json'), JSON.stringify({ agy: [process.execPath, join(HERE, 'fake-agy.mjs')] }))
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC)/i.test(key)))
-  return { dir, home, cfg, work, env: { ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, E2E_DIR: dir } }
+  // Claude Code has no "Bypass permissions" for root, except where it's told that this is a container.
+  const isRoot = process.getuid?.() === 0
+  return { dir, home, cfg, work, env: { ...env, ...(isRoot && { IS_SANDBOX: '1' }), HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, E2E_DIR: dir } }
 }
 
 /**

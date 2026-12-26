@@ -1,5 +1,24 @@
 # Changes
 
+## 1.1.0 – 2026-12-26
+
+**Gemini now follows Claude Code's rules.**
+
+- Your permission mode, and what you've allowed or banned in Claude Code, count for Gemini's steps too. Where Claude would have to ask you, you're asked about Gemini as well. Before, only the settings of Google's `agy` counted. [What that means for you](docs/configuration.md#access-what-gemini-may-do)
+- On Windows, your rules for `Bash` count for Gemini's PowerShell commands, whatever they're called there
+- Gemini can run commands on computers without Google's sandbox, such as those with Windows 10. Before, `agy` refused them all there.
+- Read-only tasks can only run commands that look
+- A message reaches an agent in the middle of its work, without interrupting it
+- Switching to Gemini, and `/subagents`, tell you how much of your Gemini limit is left
+- Claude knows that Gemini can watch videos and listen to recordings, and can have it do that
+- You see what Gemini is thinking
+- After you've changed your Google plan, its models are used at once
+- Needs Claude Code 2.1.336 and `agy` 1.6
+
+If you've chosen `"access": "agy"` or `"full"` yourself, that stays as it is.
+
+Thanks to [cc-multi-cli-plugin](https://github.com/greenpolo/cc-multi-cli-plugin) and [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code) for ideas.
+
 ## 1.0.0 – 2026-12-25
 
 The first public version.

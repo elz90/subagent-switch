@@ -2,7 +2,7 @@
 // a stand-in for agy. They need no account and cost nothing.
 //   node tests/e2e/run.mjs [names of tests]
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -37,9 +37,12 @@ function computer(name, folder = 'work') {
   return { dir, home, cfg, work, env: { ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, E2E_DIR: dir } }
 }
 
-/** Starts Claude Code and sends the messages one after the other. */
-async function chat(pc, messages, { mode = 'default', args = [], killAfter } = {}) {
-  const child = spawn(CLAUDE, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--forward-subagent-text', '--permission-mode', mode, '--plugin-dir', ROOT, '--plugin-dir', join(HERE, 'player'), ...args], { cwd: pc.work, env: pc.env, stdio: ['pipe', 'pipe', 'pipe'] })
+/**
+ * Starts Claude Code and sends the messages one after the other. `person` answers its questions.
+ * With `isApp` it starts as the desktop app does it, and else as a script does (`claude -p`).
+ */
+async function chat(pc, messages, { mode = 'default', args = [], killAfter, person, isApp } = {}) {
+  const child = spawn(CLAUDE, [isApp ? '--await-initialize' : '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--forward-subagent-text', '--permission-mode', mode, '--plugin-dir', ROOT, '--plugin-dir', join(HERE, 'player'), ...(person ? ['--permission-prompt-tool', 'stdio'] : []), ...args], { cwd: pc.work, env: { ...pc.env, ...(isApp && { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }) }, stdio: ['pipe', 'pipe', 'pipe'] })
   const events = []
   let rest = ''
   let errors = ''
@@ -48,12 +51,27 @@ async function chat(pc, messages, { mode = 'default', args = [], killAfter } = {
   child.stdout.on('data', data => {
     const lines = (rest + data).split('\n')
     rest = lines.pop()
-    for (const line of lines) if (line.startsWith('{')) events.push(JSON.parse(line))
+    for (const line of lines) {
+      if (!line.startsWith('{')) continue
+      const event = JSON.parse(line)
+      if (event.request?.subtype === 'can_use_tool') answer(event)
+      else events.push(event)
+    }
     wake()
   })
+  const asked = []
+  function answer({ request_id, request: { tool_name, input } }) {
+    asked.push(`${tool_name.split('__').at(-1)}: ${input.command ?? input.file_path?.replaceAll('\\', '/') ?? ''}`)
+    const response = person(input) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Not today' }
+    child.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response } })}\n`)
+  }
   let hasClosed = false
   const closed = new Promise(done => child.on('close', code => { hasClosed = true; done(code); wake() }))
   const limit = setTimeoutKill(child, 100_000)
+  if (isApp) {
+    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'hello', request: { subtype: 'initialize' } })}\n`)
+    while (!hasClosed && !events.some(event => event.type === 'control_response')) await new Promise(done => (wake = done))
+  }
   const send = text => child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`)
   for (const [i, message] of messages.entries()) {
     const before = events.filter(event => event.type === 'result').length
@@ -69,11 +87,13 @@ async function chat(pc, messages, { mode = 'default', args = [], killAfter } = {
   const code = await closed
   clearTimeout(limit)
   const results = events.filter(event => event.type === 'user' && !event.parent_tool_use_id).flatMap(event => (Array.isArray(event.message.content) ? event.message.content : [])).filter(block => block.type === 'tool_result').map(block => (typeof block.content === 'string' ? block.content : block.content.map(part => part.text).join('\n')))
-  return { events, code, errors, results, session: events.find(event => event.session_id)?.session_id, said: events.filter(event => event.type === 'result').map(event => String(event.result)), notes: events.filter(event => event.subtype === 'task_notification') }
+  return { events, code, errors, results, asked, session: events.find(event => event.session_id)?.session_id, said: events.filter(event => event.type === 'result').map(event => String(event.result)), notes: events.filter(event => event.subtype === 'task_notification') }
 }
 const setTimeoutKill = (child, ms) => setTimeout(() => child.kill('SIGKILL'), ms)
 
 const agyRuns = pc => (existsSync(join(pc.dir, 'agy.jsonl')) ? readFileSync(join(pc.dir, 'agy.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [])
+const commands = pc => (existsSync(join(pc.dir, 'commands.txt')) ? readFileSync(join(pc.dir, 'commands.txt'), 'utf8').trim().split('\n') : [])
+const settings = (pc, content) => writeFileSync(join(pc.cfg, 'settings.json'), JSON.stringify(content))
 const files = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => (entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]))
 const attachments = (pc, type) => files(join(pc.cfg, 'projects')).filter(file => file.endsWith('.jsonl') && !file.includes('subagents')).flatMap(file => readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line).attachment)).filter(found => found?.type === type)
 // Claude Code files a note twice: while it waits, without content, and when it is sent.
@@ -105,7 +125,7 @@ const tests = {
     const pc = computer('memory')
     const { results, notes } = await chat(pc, [ON, [[agent('REMEMBER=mango'), { tool: 'SendMessage', input: { to: '$AGENT', summary: 'ask', message: 'RECALL' } }, { sleep: 5 }]]])
     check(notes.some(note => /The word was mango/.test(note.summary)), 'Gemini did not remember', notes.map(note => note.summary), results)
-    check(agyRuns(pc)[1].task.split('RECALL').length === 2, 'the message did not arrive once', agyRuns(pc)[1].task)
+    check(agyRuns(pc)[1].task.split('RECALL').length === 2 && agyRuns(pc)[1].conversation, 'the message did not arrive once', agyRuns(pc)[1])
   },
   async 'a crash of agy is reported, and Claude never fills in'() {
     const pc = computer('crash')
@@ -122,14 +142,136 @@ const tests = {
     const { results } = await chat(pc, [ON, [[agent('QUOTA')]]])
     check(results.some(text => /quota reached[\s\S]*Resets in 2h5m/.test(text)) && agyRuns(pc).length === 1, 'not reported', results, agyRuns(pc).length)
   },
-  async 'where agy refuses commands, Gemini does the rest and the report says so'() {
-    const pc = computer('refused')
-    const { results } = await chat(pc, [ON, [[agent('COMMANDS first'), agent('COMMANDS second')]]])
-    const reports = results.filter(text => /Done after 0 steps[\s\S]*agy refused some steps[\s\S]*terminal commands[\s\S]*SUCCESS/.test(text))
+  async "Claude Code's rules decide what Gemini may do"() {
+    const pc = computer('rules-apply')
+    settings(pc, { permissions: { allow: ['Bash(npm test:*)'], deny: ['Bash(git push:*)'] } })
+    const { results } = await chat(pc, [ON, [[agent('RUN="ls -la" RUN="npm test" RUN="git push origin" RUN="make all"')]]])
+    check(commands(pc).join() === 'ls -la,npm test', 'the wrong commands ran', commands(pc))
+    check(results.some(text => /Done after[\s\S]*steps of Gemini's were refused: git push origin \([^)]*denied[^)]*\); make all \(It needs the user's permission/.test(text)), 'the report does not say what was refused', results)
+    check(agyRuns(pc).slice(1).every(run => /^Claude Code refused that step/.test(run.task)) && agyRuns(pc).length === 3, 'Gemini did not hear why', agyRuns(pc))
+  },
+  async 'where Claude would have to ask, the person is asked about Gemini as well'() {
+    const pc = computer('person')
+    const { results, asked } = await chat(pc, [ON, [[agent('RUN="make one" RUN="make two" RUN="ls"')]]], { person: input => /one/.test(input.command) })
+    check(asked.join() === 'run_command: make one,run_command: make two', 'the wrong questions', asked)
+    check(commands(pc).join() === 'make one,ls', 'the wrong commands ran', commands(pc))
+    check(results.some(text => /make two \([^)]*Not today/.test(text)), "the person's answer is missing", results)
+  },
+  async 'in auto mode, a rule to ask first reaches the person, and a ban holds'() {
+    const pc = computer('auto-rules')
+    settings(pc, { permissions: { ask: ['Bash(make:*)'], deny: ['Bash(git push:*)'] } })
+    const { asked } = await chat(pc, [ON, [[{ spawn: { subagentType: NEON, description: 'test', prompt: 'RUN="touch a" RUN="make all" RUN="git push" RUN="touch b"' } }, { sleep: 5 }]]], { mode: 'auto', person: () => true, isApp: true })
+    check(commands(pc).join() === 'touch a,make all,touch b' && asked.join() === 'run_command: make all', 'not by the rules', commands(pc), asked)
+    check(agyRuns(pc)[0].mode === 'auto' && !agyRuns(pc)[0].ask.includes('command(*)'), 'agy was not in its auto mode, or asked about too much', agyRuns(pc)[0])
+  },
+  async 'in auto mode, Gemini changes only the project by itself'() {
+    const pc = computer('auto-files')
+    const outside = join(pc.dir, 'outside')
+    mkdirSync(outside)
+    symlinkSync(outside, join(pc.work, 'link'), 'junction')
+    const free = ['a.txt', 'new/folder/b.txt', '.github/ci.yml']
+    const paths = [...free, '.git/hooks/pre-commit', 'link/c.txt', '../outside/d.txt']
+    const { asked } = await chat(pc, [ON, [[{ spawn: { subagentType: NEON, description: 'test', prompt: `${paths.map(path => `WRITE="${path}"`).join(' ')} READ="../outside/e.txt"` } }, { sleep: 5 }]]], { mode: 'auto', person: () => false, isApp: true })
+    check(commands(pc).join() === [...free.map(path => `edit ${path}`), 'read ../outside/e.txt'].join(), 'the wrong files', commands(pc), asked)
+    check(asked.length === 3 && ['/work/.git/hooks/pre-commit', '/work/link/c.txt', '/outside/d.txt'].every((path, i) => asked[i].endsWith(path)), 'the wrong questions', asked)
+  },
+  async 'in auto mode, Gemini deletes in the project by itself, but not all of it, and nothing leaves the sandbox'() {
+    const pc = computer('auto-sandbox')
+    settings(pc, { permissions: { deny: ['Read(./.env)'] } })
+    const { asked } = await chat(pc, [ON, [[{ spawn: { subagentType: NEON, description: 'test', prompt: 'RUN="rm a.txt" RUN="cat .env" RUN="rm -rf ." RUN!="curl x.com" RUN="echo done"' } }, { sleep: 5 }]]], { mode: 'auto', person: () => false, isApp: true })
+    check(commands(pc).join() === 'rm a.txt,echo done' && asked.join() === 'run_command: rm -rf .', 'not as for Claude', commands(pc), asked)
+  },
+  async 'a server in the background holds nothing up, not even after a refusal'() {
+    const pc = computer('background')
+    settings(pc, { permissions: { deny: ['Bash(git push:*)'] } })
+    const { results } = await chat(pc, [ON, [[agent('BACKGROUND="npm run dev" RUN="curl x.com" RUN="git push" RUN="ls" KILL="it"')]]], { person: () => true })
+    check(commands(pc).join() === 'npm run dev,curl x.com,ls', 'not everything was done', commands(pc), results)
+    check(results.some(text => /Done after[\s\S]*refused: git push/.test(text)), 'the report is missing', results)
+  },
+  async 'what Gemini types into a running program is judged as well, and so is a search where a rule is about it'() {
+    const pc = computer('typing')
+    const look = computer('typing-look')
+    settings(pc, { permissions: { deny: ['Bash(git push:*)', 'WebSearch'] } })
+    const [first, second] = await Promise.all([
+      chat(pc, [ON, [[agent('TYPE="yes" TYPE="git push" TYPE="no" SEARCH="pears" RUN="ls"')]]], { person: input => /yes/.test(input.Input) }),
+      chat(look, [ON, [[agent('TYPE="!make" SEARCH="pears" RUN="ls"', { subagent_type: 'Explore' })]]], { person: () => true }),
+    ])
+    check(commands(pc).join() === 'manage_task yes,ls' && first.asked.length === 2, 'not by the rules', commands(pc), first.asked)
+    check(commands(look).join() === 'search_web pears,ls' && !second.asked.length, 'not by the rules in a read-only task', commands(look), second.asked)
+  },
+  async 'on Windows, a command is judged by what PowerShell makes of it'() {
+    if (!isWindows) return
+    const pc = computer('powershell')
+    const look = computer('powershell-look')
+    settings(pc, { permissions: { allow: ['Bash(npm test:*)'], deny: ['Read(./.env)', 'Bash(git push:*)'] } })
+    writeFileSync(join(pc.work, '.env'), 'KEY=1')
+    const free = ['Get-ChildItem | Select-Object -First 3', 'npm.cmd test 2>$null', "Get-Content 'a b.txt'"]
+    const banned = ['Get-Content .env', 'Get-Content -Path:.env', "cd src; gc ..\\.e'nv'", 'if ($true) { git push }']
+    const open = ['echo "a\\"; Remove-Item x; echo \\"b"', 'Get-ChildItem Env:', 'Get-Content C:\\Windows\\win.ini', 'npm test; $x = 1']
+    const fine = ["cd src; Get-Content 'a b.txt'", "Select-String -Pattern 'a|b' *.md", 'git log --oneline | Select-Object -First 2']
+    const no = ["rg '--pre' 'evil.bat' x", `Get-Content "'$(calc)'"`, "Get-ChildItem # '\nRemove-Item x # '", 'Set-Content a.txt x', 'Get-ChildItem | Remove-Item']
+    const all = lines => lines.map(line => `RUN=<<${line}>>`).join(' ')
+    const [first, second] = await Promise.all([
+      chat(pc, [ON, [[agent(all([...free, ...banned, ...open]))]]], { person: () => false }),
+      chat(look, [ON, [[agent(all([...fine, ...no]), { subagent_type: 'Explore' })]]]),
+    ])
+    check(commands(pc).join('\n') === free.join('\n') && first.asked.join('\n') === open.map(line => `run_command: ${line}`).join('\n'), 'the wrong commands', commands(pc), first.asked)
+    check(commands(look).join('\n') === fine.join('\n') && !second.asked.length, 'the wrong looks', commands(look), second.asked)
+  },
+  async "the rules for a workflow's name count"() {
+    const start = async (name, person) => {
+      const pc = computer(`named-${name}`)
+      settings(pc, { permissions: { ask: ['Workflow(ship)'], deny: ['Workflow(deploy)'], allow: ['Workflow'] } })
+      mkdirSync(join(pc.work, '.claude/workflows'), { recursive: true })
+      writeFileSync(join(pc.work, `.claude/workflows/${name}.js`), `export const meta = { name: '${name}', description: 'test' }\nreturn await agent('STEPS=1')`)
+      const { asked } = await chat(pc, [ON, [[{ tool: 'Workflow', input: { name } }, { sleep: 4 }]]], { person: () => person })
+      return `${name}: asked ${asked.length}, ran ${agyRuns(pc).length}`
+    }
+    const found = await Promise.all([start('deploy', true), start('ship', true), start('ship2', true)])
+    check(found.join() === 'deploy: asked 0, ran 0,ship: asked 1, ran 1,ship2: asked 0, ran 1', 'not by the rules', found)
+  },
+  async 'several steps at once are asked about one by one'() {
+    const pc = computer('together')
+    const { results, asked } = await chat(pc, [ON, [[agent('TOGETHER="ls|make one|make two|make three"')]]], { person: input => !/two/.test(input.command) })
+    check(asked.length === 3 && commands(pc).join() === 'ls,make one,make three', 'not all were asked about, or the wrong ones ran', asked, commands(pc), results)
+  },
+  async 'in bypass mode nothing is asked, except where Claude would be'() {
+    const pc = computer('bypass')
+    settings(pc, { skipDangerousModePermissionPrompt: true, permissions: { deny: ['Bash(git push:*)'] } })
+    const { asked } = await chat(pc, [ON, [[agent('RUN="make all" RUN="git push" RUN="rm -rf /"')]]], { mode: 'bypassPermissions', person: () => false })
+    check(commands(pc).join() === 'make all' && asked.join() === 'run_command: rm -rf /', 'not as for Claude', commands(pc), asked)
+  },
+  async 'a read-only task gets only the commands that look'() {
+    const pc = computer('look')
+    settings(pc, { permissions: { allow: ['Bash(npm test:*)'] } })
+    const { results } = await chat(pc, [ON, [[agent('RUN="git log | head" RUN="npm test" RUN="ls > list.txt"', { subagent_type: 'Explore' })]]])
+    check(commands(pc).join() === 'git log | head', 'the wrong commands ran', commands(pc), results)
+  },
+  async 'a look outside the project is asked about where Claude would be, and where a rule says so'() {
+    const outside = isWindows ? 'C:/Windows/win.ini' : '/etc/passwd'
+    const look = async (name, mode, { read = false, rules = {} } = {}) => {
+      const pc = computer(`outside-${name}`)
+      settings(pc, { permissions: rules })
+      writeFileSync(join(pc.work, 'a.txt'), 'a')
+      const prompt = `${read ? 'access: read-only\n' : ''}RUN="cat a.txt" RUN="cat ${outside}"`
+      const { asked } = await chat(pc, [ON, [[{ spawn: { subagentType: NEON, description: 'test', prompt } }, { sleep: 4 }]]], { mode, person: () => true, isApp: true })
+      return [asked.map(line => line.replace('run_command: cat ', '').replace(outside, 'outside')).join(), commands(pc).length]
+    }
+    const cases = [
+      ['task', 'default', { read: true }, 'outside'],
+      ['plan', 'plan', {}, 'outside'],
+      ['auto', 'auto', {}, ''],
+      ['auto-rule', 'auto', { rules: { ask: ['Read(./a.txt)'] } }, 'a.txt'],
+    ]
+    const found = await Promise.all(cases.map(([name, mode, more]) => look(name, mode, more)))
+    cases.forEach(([name, , , expected], i) => check(found[i][0] === expected && found[i][1] === 2, `${name}: the wrong questions`, found[i]))
+  },
+  async 'a message reaches an agent in the middle of its work'() {
+    const pc = computer('steer')
+    const { notes } = await chat(pc, [ON, [[agent('STEPS=3 LISTEN', { run_in_background: true }), { tool: 'SendMessage', input: { to: '$AGENT', summary: 'more', message: 'and paint it blue' } }, { sleep: 5 }]]])
     const runs = agyRuns(pc)
-    check(reports.length === 1 && /Done after 0 steps/.test(results.at(-1)), 'not done or not reported', results)
-    // The first one goes on after the refusal, and the second one knows it from the start.
-    check(runs.length === 3 && runs[1].conversation && /second/.test(runs[2].task) && /it refuses: terminal commands/.test(runs[2].task), 'wrong runs', runs)
+    check(notes.some(note => /Done after 3 steps, and I heard: [\s\S]*paint it blue/.test(note.summary)), 'Gemini did not hear it', notes.map(note => note.summary), runs)
+    check(new Set(runs.map(run => run.pid)).size === 1, 'it was interrupted', runs)
   },
   async 'a missing sign-in is reported at once'() {
     const pc = computer('signedout')

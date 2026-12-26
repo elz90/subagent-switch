@@ -1,8 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { areCommandsRefused, asText, closing, count, describe, hasPast, isFinished, keepTask, noteRefusals, outcome, pull, refusals, ROWS, runs, start, stop, WF_FRAME, without } from './agy'
-import type { Run, Usage } from './agy'
+import { closing, describe, died, forget, hasPast, isDone, isOpen, keepTask, outcome, pull, readHeader, release, resend, ROWS, runs, settle, start, stop, takeUsage, tell, WF_FRAME } from './agy'
+import type { Run, Step, Usage } from './agy'
 import { agents, config, defaultType, isKnown, isOurs, learnModels, loadConfig, places, PLUGIN, typeOf } from './config'
+import { forPerson, judge, registerPermission, rulesNow } from './permission'
 import { allRoles, findRole } from './roles'
 import { modeOf, noteLimit, registerSwitch, startSwitch, SWITCHED_TO_CLAUDE, tellClaude } from './switch'
 import { isWrapped, readWorkflow, unwrapWorkflow, wrapWorkflow } from './workflow'
@@ -15,6 +16,7 @@ import type { Mode } from '../types'
 // in unnoticed. With the switch on Claude, this mod steps aside.
 
 const toolName = (name: string) => `mcp__${PLUGIN}__${name}`
+const ROW = /^mcp__subagent-switch__/
 const NO_FORKS = () => `A fork is a copy of this Claude conversation, and only Gemini subagents run here. Use ${defaultType()} and put the context it needs in the prompt.`
 const NO_BUILTIN_WORKFLOW = (name: string) =>
   `Cannot run workflow "${name}" by name because its script cannot be read and rewritten for Gemini. Write an inline workflow script (the script parameter) instead.`
@@ -27,7 +29,11 @@ const HEARTBEAT_MS = 30_000
 // After this long without a sign of life, Claude Code may end the agent.
 const MAX_SILENCE_MS = 1_800_000
 const START_ATTEMPTS = 3
-const MAX_GO_ONS = 3
+const RETRY_MS = 1500
+const TOGETHER_MS = 2000
+const REMIND_MS = 60_000
+const MAX_EXPLAINED = 10
+const MAX_LISTED = 5
 const KEPT_AGENTS = 2000
 const KEPT_TASKS = 10
 
@@ -50,8 +56,13 @@ const handsBack = new Set<string>()
 const reports = new Map<string, { text: string; sent: number }>()
 const KEPT_REPORTS = 50
 
-const NO_COMMANDS = 'Google\'s agy refuses all commands on this computer, so Gemini can hardly look around. To allow them, tell Claude: "Let my Gemini subagents run commands."'
-let hasWarned = false
+const STILL_RUNNING = (commands: string[]) =>
+  `Still running: ${commands.map(command => `\`${command.slice(0, 200)}\``).join(', ')}. If you're waiting for it, just go on waiting. If you don't need it any more, end it with manage_task, and then give your whole report again, because only your last message counts.`
+const NOT_ALLOWED = (reason: string, hasDropped = false) =>
+  `Claude Code refused that step: ${reason} Don't try to get around that. ${hasDropped ? "The steps you asked for together with it weren't done either, so ask for those again. " : ''}` +
+  "Go on with the rest of the task, and say in your report what you couldn't do."
+const NEEDS_PERSON = "It needs the user's permission."
+const LIMIT = /quota reached[\s\S]{0,300}resets in/i
 
 // How many messages the last request of the main conversation carried.
 let mainMessages = 0
@@ -87,12 +98,12 @@ async function asGemini($: EngineInterface, type: string | undefined, prompt: st
   return { type: defaultType(), prompt: role ? `acts-as: ${type}\n${prompt}` : prompt, isolation: role?.isolation }
 }
 
-/** Whether the person's settings ban an agent or a workflow by its name, which its stand-in wouldn't have any more. */
-async function isBanned($: EngineInterface, tool: 'Agent' | 'Workflow', name: string | undefined) {
-  if (!name) return false
+/** Whether the person's rules ban an agent by its name, which its stand-in doesn't have any more. */
+async function isBanned($: EngineInterface, type: string) {
   const { deny = [] } = ((await $.settings.read({ key: 'permissions' }).catch(() => undefined)) ?? {}) as { deny?: string[] }
-  const pattern = (text: string) => new RegExp(`^${text.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
-  return deny.some(rule => rule.startsWith(`${tool}(`) && rule.endsWith(')') && pattern(rule.slice(tool.length + 1, -1).trim()).test(name))
+  const bans = (await rulesNow($))?.rules.filter(({ behavior }) => behavior === 'deny').map(({ rule }) => rule) ?? deny
+  const pattern = (text: string) => new RegExp(`^${text.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
+  return bans.some(rule => pattern(/^(?:Agent|Task)\((.+)\)$/.exec(rule)?.[1]?.trim() ?? '').test(type))
 }
 
 const readScript = async ($: EngineInterface, path: string) => $.fs.read(/^~[\\/]/.test(path) ? `${(await places($)).home}${path.slice(1)}` : path)
@@ -102,10 +113,91 @@ const isTask = (agentId: string, text: string) => {
   return Boolean(task) && text.includes(task!)
 }
 
+/** Starts an agent's agy. Where Google turns that away before anything happened, trying again is safe. */
+async function begin($: EngineInterface, agentId: string, kind: string, task: string, signal: AbortSignal, attempt = 1): Promise<Run> {
+  try {
+    return await start($, agentId, kind, task, signal, attempt)
+  } catch (error) {
+    await stop($, agentId)
+    if (!(error as { isHiccup?: boolean }).isHiccup || attempt === START_ATTEMPTS || signal.aborted) throw error
+    await $.clock.sleep(RETRY_MS, { signal })
+    return begin($, agentId, kind, task, signal, attempt + 1)
+  }
+}
+
+const hasFinished = (run: Run) => run.hasEnded || run.queue.some(item => 'final' in item)
+
+/** Waits until agy asks about a step or is done with it. */
+async function untilNews($: EngineInterface, agentId: string, run: Run, id: string) {
+  while (!run.asks.has(id) && !isDone(run.steps.get(id)) && !hasFinished(run)) await pull($, agentId, run)
+}
+
+/** What a step is, apart from how agy runs it. */
+const essence = (step: Step | undefined) => JSON.stringify({ ...step?.rawInput, BypassSandbox: undefined })
+
+/** Lets agy do a step, and gives what came of it. */
+async function follow($: EngineInterface, agentId: string, run: Run, id: string) {
+  await settle($, run, id, true)
+  while (!isDone(run.steps.get(id)) && !hasFinished(run)) {
+    // It may ask again, as when a command has to leave Google's sandbox. A yes of the person's
+    // counts for that too, as long as it's the same step.
+    if (run.asks.has(id)) {
+      const step = run.steps.get(id)!
+      const verdict = run.granted.get(id) === essence(step) ? undefined : await judge($, run, step)
+      if (verdict && verdict.decision !== 'allow') return refuse($, run, id, verdict.decision === 'deny' ? verdict.reason : undefined)
+      await settle($, run, id, true)
+    }
+    // Some never end by themselves, as a server. Gemini goes on meanwhile, and then so does the
+    // display. Of several steps at once, agy may also begin none before all its questions are
+    // answered.
+    const hasGoneOn = run.queue.some(item => 'thought' in item || 'text' in item)
+    if (!hasGoneOn && (await pull($, agentId, run, run.asks.size ? TOGETHER_MS : undefined))) continue
+    const step = run.steps.get(id)!
+    run.steps.delete(id)
+    run.shown.add(id)
+    if (isOpen(step)) return { result: 'Allowed. It runs together with the next steps.' }
+    if (!step.rawInput?.IsDaemon) run.background.set(id, String(step.rawInput?.CommandLine ?? step.title))
+    run.isReminded = false
+    return { result: 'Still running. Gemini goes on meanwhile.' }
+  }
+  const step = run.steps.get(id)
+  run.steps.delete(id)
+  run.shown.add(id)
+  if (!step || !isDone(step)) return { result: '(Gemini reported no result for this step)' }
+  const { text, hasFailed } = outcome(step)
+  return hasFailed ? { deny: text } : { result: text }
+}
+
+/** Keeps agy from doing a step. agy then ends the job, and Gemini gets the reason when that has happened. */
+async function refuse($: EngineInterface, run: Run, id: string, reason = NEEDS_PERSON) {
+  const step = run.steps.get(id)
+  const { command, file_path } = (step ? describe(step).input : {}) as { command?: string; file_path?: string }
+  await settle($, run, id, false)
+  run.steps.delete(id)
+  run.shown.add(id)
+  run.refused.push(`${(command ?? file_path ?? step?.title ?? 'a step').slice(0, 200)} (${reason})`)
+  run.no = [run.no, reason].filter(Boolean).join(' ')
+  return { deny: reason }
+}
+
+/** Tells Gemini why a step was refused. It can still do the rest. */
+async function explainNo($: EngineInterface, run: Run) {
+  const text = NOT_ALLOWED(run.no!, run.hasDropped)
+  forget(run)
+  await tell($, run, text)
+}
+
+/** What Claude is told about the steps that were refused. */
+const refusals = ({ refused }: Run) =>
+  refused.length
+    ? `\n\nThese steps of Gemini's were refused: ${refused.slice(0, MAX_LISTED).join('; ')}${refused.length > MAX_LISTED ? `; and ${refused.length - MAX_LISTED} more` : ''}. Don't do them in a roundabout way. If one is needed, do it yourself, so that Claude Code's rules apply, or ask the user.`
+    : ''
+
 const hasEffort = (prompt: string) => /^\s*(?:access:[^\n]*\n\s*)?effort:/i.test(prompt)
 
 export const register: Register = on => {
   registerSwitch(on)
+  registerPermission(on, ROW)
 
   on('session.start', async ($, e, next) => {
     await loadConfig($)
@@ -114,7 +206,8 @@ export const register: Register = on => {
       await $.tool.register({
         name,
         title,
-        description: `Shows a step a Gemini agent ran itself (${name}). Display only: it can't be called.`,
+        // People read this when they're asked about a step. Claude itself never gets these tools.
+        description: 'A Gemini subagent wants to do this. You are asked because Claude would have to ask you as well. "Don\'t ask again" counts for every step of this kind that Gemini takes in this project.',
         inputSchema: { type: 'object', additionalProperties: true },
       })
     }
@@ -139,8 +232,11 @@ export const register: Register = on => {
   // named for a Gemini one is dropped: it would hand the agent back to Claude.
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     if ((await modeOf($)) === 'claude') return isOurs(e.subagent_type) ? { deny: SWITCHED_TO_CLAUDE } : next(e)
-    // Where that agent is banned, Claude Code says so.
-    if (e.subagent_type === PAGE_READER || (!isOurs(e.subagent_type) && (await isBanned($, 'Agent', e.subagent_type)))) return next(e)
+    const wanted = isOurs(e.subagent_type) ? readHeader(e.prompt).actsAs : (e.subagent_type ?? 'general-purpose')
+    const isBan = wanted !== undefined && (await isBanned($, wanted))
+    if (isBan && isOurs(e.subagent_type)) return { deny: `The user's rules ban the agent "${wanted}".` }
+    // Where the agent Claude asked for is banned, Claude Code says so.
+    if (isBan || e.subagent_type === PAGE_READER) return next(e)
     if (e.subagent_type === 'fork') return { deny: NO_FORKS() }
     if ((await findRole($, e.subagent_type))?.needsConnections) return { deny: NO_CONNECTIONS(e.subagent_type!) }
     const { type, prompt, isolation } = await asGemini($, e.subagent_type, e.prompt)
@@ -169,14 +265,21 @@ export const register: Register = on => {
       const script = e.script ?? (e.scriptPath ? await readScript($, e.scriptPath).catch(() => '') : '')
       return isWrapped(script) ? next({ ...e, script: unwrapWorkflow(script), scriptPath: undefined }) : next(e)
     }
-    // Where that workflow is banned, Claude Code says so.
-    if (await isBanned($, 'Workflow', e.name)) return next(e)
+    // The person's rules go by the workflow's name, which the prepared one doesn't have any more.
+    const { name, script: inline, scriptPath, args } = e
+    const { decision, rule } = await $.tool.check({ tool: 'Workflow', input: JSON.parse(JSON.stringify({ name, script: inline, scriptPath, args })) }).catch(() => ({ decision: 'ask', rule: undefined }))
+    if (decision === 'deny') return next(e) // Claude Code says why
+    if (decision === 'ask' && rule) forPerson.set(e.tool_use_id, { reason: `Your rule ${rule} says to ask first.`, isFirm: true })
     const isolated = [...(await allRoles($))].filter(([, role]) => role.isolation).map(([type]) => type)
-    const prepared = (script: string) => next({ ...e, script: wrapWorkflow(script, isolated), scriptPath: undefined, name: undefined })
+    const prepared = async (script: string) => {
+      const started = await next({ ...e, script: wrapWorkflow(script, isolated), scriptPath: undefined, name: undefined })
+      forPerson.delete(e.tool_use_id)
+      return started
+    }
     if (e.scriptPath) {
       const script = await readScript($, e.scriptPath).catch((error: unknown) => error)
       if (typeof script === 'string') return prepared(script)
-      return { deny: `Could not read workflow script "${e.scriptPath}": ${script instanceof Error ? script.message : asText(script)}. Pass the script inline via the script parameter instead.` }
+      return { deny: `Could not read workflow script "${e.scriptPath}": ${script instanceof Error ? script.message : String(script)}. Pass the script inline via the script parameter instead.` }
     }
     if (e.script !== undefined) return prepared(e.script)
     if (!e.name) return { deny: 'Workflow requires script, scriptPath, or name.' }
@@ -210,7 +313,7 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId !== undefined) {
-      await stop(e.agentId) // anything an interrupted start left behind
+      await stop($, e.agentId) // anything an interrupted start left behind
       if (e.text) tasks.set(e.agentId, e.text)
     }
     return next(e)
@@ -290,89 +393,91 @@ export const register: Register = on => {
     }
     if (kind === 'fork') return yield* finish(NO_FORKS(), null)
 
-    const onAbort = () => void stop(agentId)
+    const onAbort = () => void stop($, agentId)
     next.signal.addEventListener('abort', onAbort)
     const beat = await heartbeatMs($)
     let silent = 0
     try {
-      const message = inbox.get(agentId)?.join('\n\n')
+      const news = inbox.get(agentId)?.join('\n\n')
       inbox.delete(agentId)
-      if (run && message) {
-        // A message came in mid-task: stop at this step and hand it to Gemini.
-        await stop(agentId, run)
-        run = await start($, agentId, kind, message, next.signal)
+      let message: string | undefined
+      if (run && news) {
+        // It reaches Gemini in the middle of its work.
+        await keepTask($, agentId, { text: [!run.hasBegun && run.text, news].filter(Boolean).join('\n\n'), done: run.done })
+        await tell($, run, news)
       } else if (!run) {
         // With no task, the mod was reloaded mid-run: Gemini's own history has it.
         const first = tasks.get(agentId)
-        const task = [first && (await asGemini($, standsFor.get(agentId), first)).prompt, message].filter(Boolean).join('\n\n')
+        const task = [first && (await asGemini($, standsFor.get(agentId), first)).prompt, news].filter(Boolean).join('\n\n')
         tasks.delete(agentId)
         if (!task && !(await hasPast($, agentId))) throw new Error('no task reached the agent')
-        run = await start($, agentId, kind, task || CONTINUE, next.signal)
+        run = await begin($, agentId, kind, task || CONTINUE, next.signal)
       }
 
       for (;;) {
         if (next.signal.aborted) throw new Error('stopped')
-        const item = run.queue.shift()
-        if (!item) {
-          if (run.hasEnded) throw new Error(`agy stopped without a result. ${run.stderr.trim()}`)
-          // While Gemini thinks without a word, small signs of life keep Claude Code patient.
-          if (await pull($, agentId, run, beat)) silent = 0
-          else if ((silent += beat) < MAX_SILENCE_MS) yield blockKind === 'text' ? { kind: 'text', index: block, text: '' } : { kind: 'thinking', index: blockFor('thinking'), text: '' }
-          continue
-        }
-        const { usage } = run
-        if ('final' in item) {
-          const { status = 'UNKNOWN', response = '', error } = item.final
-          if (status !== 'SUCCESS' && !run.hasBegun && run.attempt < START_ATTEMPTS && !/quota/i.test(asText(error ?? ''))) {
-            // The person may have another plan or account by now.
-            if (/invalid model/i.test(asText(error ?? ''))) await learnModels($, true).catch(() => undefined)
-            // Google turned it away before it did anything, so asking again is safe.
-            const { text, attempt } = run
-            await stop(agentId, run)
-            await $.clock.sleep(1500, { signal: next.signal })
-            run = await start($, agentId, kind, text, next.signal, attempt + 1)
+        const [item] = run.queue
+        const step = item && 'step' in item ? run.steps.get(item.step) : undefined
+        if (!item || (step && isOpen(step) && !run.asks.has(step.toolCallId) && !hasFinished(run))) {
+          if (run.hasEnded) throw died(run)
+          await resend($, run)
+          // As long as a command runs in the background, agy doesn't end the job, not even after
+          // a refusal or with a report. So Gemini has to hear about both in the middle of it.
+          const isHeldUp = run.background.size > 0 && !run.asks.size
+          const waitMs = isHeldUp && run.no ? TOGETHER_MS : beat
+          if (await pull($, agentId, run, waitMs)) {
+            silent = 0
             continue
           }
-          const wasStopped = noteRefusals(run, item.final)
-          if (areCommandsRefused() && !hasWarned) {
-            hasWarned = true
-            $.ui.toast(NO_COMMANDS)
+          silent += waitMs
+          if (isHeldUp && run.no) {
+            if (run.refused.length <= MAX_EXPLAINED) await explainNo($, run)
+            else run.queue.push({ final: { status: 'SUCCESS' } })
+          } else if (isHeldUp && silent >= REMIND_MS && !run.isReminded) {
+            run.isReminded = true
+            await tell($, run, STILL_RUNNING([...run.background.values()]))
           }
-          if (wasStopped && run.goOns < MAX_GO_ONS) {
-            // Gemini can still do the rest, so it goes on in the same conversation.
-            const { refused, goOns }: Run = run
-            await stop(agentId, run)
-            run = Object.assign(await start($, agentId, kind, `${without(refused)}\n\n${CONTINUE}`, next.signal), { refused, goOns: goOns + 1 })
+          // While Gemini thinks without a word, small signs of life keep Claude Code patient.
+          if (silent < MAX_SILENCE_MS) yield blockKind === 'text' ? { kind: 'text', index: block, text: '' } : { kind: 'thinking', index: blockFor('thinking'), text: '' }
+          continue
+        }
+        run.queue.shift()
+        if ('text' in item) {
+          const text = answer && item.message !== message ? `\n\n${item.text}` : item.text
+          message = item.message
+          answer += text
+          yield { kind: 'text', index: blockFor('text'), text }
+        } else if ('thought' in item) {
+          yield { kind: 'thinking', index: blockFor('thinking'), text: item.thought }
+        } else if (step) {
+          const { name, input } = describe(step)
+          const id = newId()
+          run.calls.set(id, step.toolCallId)
+          return yield* call(id, toolName(name), input, takeUsage(run))
+        } else if ('final' in item) {
+          const { status, error, isHiccup } = item.final
+          if (isHiccup && !run.hasBegun && run.attempt < START_ATTEMPTS) {
+            // Google turned it away before it did anything, so asking again is safe.
+            const { text, attempt } = run
+            await stop($, agentId, run)
+            await $.clock.sleep(RETRY_MS, { signal: next.signal })
+            run = await begin($, agentId, kind, text, next.signal, attempt + 1)
+            continue
+          }
+          if (run.no && status !== 'ERROR' && run.refused.length <= MAX_EXPLAINED) {
+            // The job ended with the refusal.
+            await explainNo($, run)
             continue
           }
           if (status === 'SUCCESS') await keepTask($, agentId, undefined)
-          const body = answer.trim() ? '' : response.trim()
-          const problem = status === 'SUCCESS' ? '' : `\n\nGemini did not finish: ${status}. ${error ? asText(error) : run.stderr.trim()}`
-          const refused = refusals(run)
-          await stop(agentId, run)
-          await noteLimit($, problem).catch(() => undefined)
-          return yield* finish(`${body}${problem}${refused && `\n\n${refused}`}\n\n${closing(run, status)}`, usage)
-        }
-        const { step } = item
-        if (step.step_type === 'agent_response') {
-          if (step.text_delta) {
-            answer += step.text_delta
-            yield { kind: 'text', index: blockFor('text'), text: step.text_delta }
-          }
-          count(run, step)
-        }
-        if ((step.step_type === 'tool' || step.step_type === 'subagent') && !run.shown.has(step.step_index)) {
-          run.shown.add(step.step_index)
-          if (isFinished(step)) run.queue.unshift(item)
-          const { name, input } = describe(step)
-          const id = newId()
-          run.calls.set(id, step.step_index)
-          run.usage = null
-          return yield* call(id, toolName(name), input, usage)
+          const problem = status === 'SUCCESS' ? (answer.trim() ? '' : 'Gemini finished without a word.') : `\n\nGemini did not finish: ${status}. ${error ?? run.stderr.trim()}`
+          release($, agentId, run)
+          await noteLimit($, status === 'SUCCESS' ? (LIMIT.exec(answer)?.[0] ? answer : '') : problem).catch(() => undefined)
+          return yield* finish(`${problem}${refusals(run)}\n\n${closing(run, status)}`, takeUsage(run))
         }
       }
     } catch (error) {
-      await stop(agentId, run)
+      await stop($, agentId, run)
       return yield* finish(`${answer ? '\n\n' : ''}Gemini run failed: ${error instanceof Error ? error.message : String(error)}${run ? `\n\n${closing(run, 'FAILED')}` : ''}`, null)
     } finally {
       next.signal.removeEventListener('abort', onAbort)
@@ -381,47 +486,61 @@ export const register: Register = on => {
     // Without this, a step this mod failed to answer would go to Claude.
     const kind = e.agentId === undefined ? NATIVE : (kinds.get(e.agentId) ?? (await modeOf($).catch(() => 'gemini')))
     if (e.agentId === undefined || (kind === NATIVE && !e.model.startsWith('gemini-'))) return yield* next(e)
-    await stop(e.agentId)
+    await stop($, e.agentId)
     reports.set(e.agentId, { text: LOST, sent: 0 })
     yield { kind: 'text', index: 0, text: LOST }
     yield { kind: 'stop', stopReason: 'end_turn', usage: null }
     return { turnId: e.turnId, index: e.index, answer: LOST, toolUses: [], stopReason: 'end_turn', usage: null }
   })
 
-  // The rows are only shown: agy has already done the work, so nothing runs twice.
-  on('tool.call', { tool: /^mcp__subagent-switch__/ }, async ($, e, next) => {
-    const { agentId } = e
+  // A row stands for a step that agy does, so nothing runs twice. Where agy asks first,
+  // the answer is what Claude Code would say to Claude.
+  on('tool.call', { tool: ROW }, async ($, e, next) => {
+    const { agentId, tool_use_id } = e
     const run = agentId === undefined ? undefined : runs.get(agentId)
-    const wanted = run?.calls.get(e.tool_use_id)
-    if (!run || agentId === undefined || wanted === undefined) return { deny: 'This only displays steps a Gemini agent already ran.' }
-    const onAbort = () => void stop(agentId)
+    const id = run?.calls.get(tool_use_id)
+    if (!run || agentId === undefined || id === undefined) return { deny: 'This only displays the steps of a Gemini agent.' }
+    const onAbort = () => void stop($, agentId)
     next.signal.addEventListener('abort', onAbort)
     try {
-      for (;;) {
-        const at = run.queue.findIndex(item => 'step' in item && item.step.step_index === wanted && isFinished(item.step))
-        const found = run.queue[at]
-        if (found && 'step' in found) {
-          run.queue.splice(at, 1)
-          const { text, hasFailed } = await outcome($, run, found.step)
-          return hasFailed ? { deny: text } : { result: text }
-        }
-        if (run.hasEnded || run.queue.some(item => 'final' in item)) return { result: '(Gemini reported no result for this step)' }
-        await pull($, agentId, run)
-      }
+      await untilNews($, agentId, run, id)
+      const step = run.asks.has(id) ? run.steps.get(id) : undefined
+      const verdict = step && (await judge($, run, step))
+      if (verdict?.decision === 'deny') return await refuse($, run, id, verdict.reason)
+      if (verdict?.decision !== 'ask') return await follow($, agentId, run, id)
+      // Now Claude Code asks the person, or refuses where nobody can be asked.
+      if (verdict.isForPerson) forPerson.set(tool_use_id, { reason: verdict.reason ?? 'Gemini wants to do this.', isFirm: Boolean(verdict.isFirm) })
+      // The person sees the step as agy asks about it now.
+      const settled = await next({ ...e, ...describe(step!).input })
+      forPerson.delete(tool_use_id)
+      if (run.granted.has(id)) return settled
+      const said = String(settled.deny ?? settled.text ?? ('result' in settled ? settled.result : '')).replace(/^Error: /, '')
+      // Without words of the person's there's only a general sentence about this mod's own tool.
+      return await refuse($, run, id, !said || said.includes(toolName('')) ? NEEDS_PERSON : said)
     } finally {
+      forPerson.delete(tool_use_id)
       next.signal.removeEventListener('abort', onAbort)
     }
   }).catch(async ($, e) => {
-    if (e.agentId !== undefined) await stop(e.agentId) // the next step picks the task up again
+    if (e.agentId !== undefined) await stop($, e.agentId) // the next step picks the task up again
     return { deny: 'The subagent-switch mod lost track of this step.' }
   })
 
-  on('tool.offer', { tool: /^mcp__subagent-switch__/ }, async ($, e, next) =>
+  // The person said yes.
+  on('tool.run', { tool: ROW }, async ($, e) => {
+    const run = e.agentId === undefined ? undefined : runs.get(e.agentId)
+    const id = run?.calls.get(e.tool_use_id)
+    if (!run || e.agentId === undefined || id === undefined) return { deny: 'This only displays the steps of a Gemini agent.' }
+    run.granted.set(id, essence(run.steps.get(id)))
+    return follow($, e.agentId, run, id)
+  }).catch(() => ({ deny: 'The subagent-switch mod lost track of this step.' }))
+
+  on('tool.offer', { tool: ROW }, async ($, e, next) =>
     e.agentId === undefined || (!isOurs(e.subagentType) && ((await modeOf($)) === 'claude' || kinds.get(e.agentId) === NATIVE)) ? { isOffered: false } : next(e))
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) {
-      await stop(e.agentId)
+      await stop($, e.agentId)
       for (const kept of [tasks, reports, handsBack]) kept.delete(e.agentId)
     }
     return next(e)

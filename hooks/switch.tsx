@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import type { Mode } from '../types'
-import { configProblem, learnModels, readRules, recallModels, whyNotReady } from './config'
+import { configProblem, learnModels, readLimits, readRules, recallModels, whyNotReady } from './config'
 
 // The button, the /subagents command, and what Claude is told. The mode is one setting
 // for every chat. The desktop app has the button under the message box, the terminal
@@ -40,16 +40,35 @@ export async function noteLimit($: EngineInterface, problem: string) {
   await refresh($)
 }
 
+/** A time of day, with the date if it isn't within a day. */
+async function clock($: EngineInterface, at: number) {
+  const when = String(new Date(at)) // Mon Dec 28 2026 16:36:12 …
+  return `${at - (await $.clock.now()) > DAY_MS ? `${when.slice(0, 10)}, ` : ''}${when.slice(16, 21)}`
+}
+
+/** How much of the Gemini limits is left, in a sentence. Notes it when one is used up, or no longer is. */
+async function limitNews($: EngineInterface) {
+  const limits = await readLimits($).catch(() => [])
+  if (!limits.length) return ''
+  const usedUp = limits.filter(({ left }) => left === 0).map(({ until }) => until || 0)
+  await $.store.set('limit', Math.max(0, ...usedUp))
+  await refresh($)
+  const parts = []
+  for (const { left, until } of limits) parts.push(`${Math.floor(left * 100)}%${until ? ` until ${await clock($, until)}` : ''}`)
+  return ` Left of your Gemini limit: ${parts.join(', and ')}.`
+}
+
 /** Switches every chat, and says in a sentence what happened or what is in the way. */
 async function choose($: EngineInterface, mode: Mode) {
+  let limits = ''
   if (mode === 'gemini') {
-    const problem = await whyNotReady($)
+    const [problem, news] = await Promise.all([whyNotReady($), limitNews($), learnModels($).catch(() => undefined)])
     if (problem) return problem
-    await learnModels($).catch(() => undefined)
+    limits = news
   }
   await $.store.set('mode', mode)
   await refresh($)
-  const done = `Subagents are ${NAMES[mode]} now, in every chat. No restart needed. Ones already working finish first.`
+  const done = `Subagents are ${NAMES[mode]} now, in every chat. No restart needed. Ones already working finish first.${limits}`
   if (mode === 'gemini') return done
   // Some people block Claude's own agents in their settings, which only they can change.
   const { deny = [] } = ((await $.settings.read({ key: 'permissions' }).catch(() => undefined)) ?? {}) as { deny?: string[] }
@@ -135,9 +154,7 @@ export function registerSwitch(on: On) {
     const isUsedUp = mode === 'gemini' && until > 0
     if (e.props.hasSurvey || (e.surface === 'desktop' && !isUsedUp)) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const when = String(new Date(until)) // Mon Dec 28 2026 16:36:12 …
-    const isFar = until - (await $.clock.now()) > DAY_MS
-    const note = isUsedUp && <Text dimColor>Gemini's limit is used up until {isFar ? `${when.slice(0, 10)}, ` : ''}{when.slice(16, 21)}</Text>
+    const note = isUsedUp && <Text dimColor>Gemini's limit is used up until {await clock($, until)}</Text>
     if (e.surface === 'desktop') {
       return (
         <Box gap="sm" alignItems="center">
@@ -162,7 +179,7 @@ export function registerSwitch(on: On) {
     const mode = await modeOf($)
     if (wanted !== 'gemini' && wanted !== 'claude') {
       const problem = configProblem()
-      return { text: `Subagents are ${NAMES[mode]}. To switch, type /subagents ${mode === 'claude' ? 'gemini' : 'claude'}.${problem ? `\n${problem}` : ''}` }
+      return { text: `Subagents are ${NAMES[mode]}. To switch, type /subagents ${mode === 'claude' ? 'gemini' : 'claude'}.${await limitNews($)}${problem ? `\n${problem}` : ''}` }
     }
     if (e.origin.kind === 'plugin') return { text: 'Only the user can switch who the subagents are.' }
     return { text: await choose($, wanted) }

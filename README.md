@@ -73,7 +73,7 @@ If Claude Code says that `git` is missing, install [Git](https://git-scm.com/dow
 
 **3. Look under the message box.** If the button isn't there yet, start a new chat and send a message. It appears as soon as Claude is running in that chat.
 
-You need Claude Code 2.1.333 or newer, which came out on 30 November 2026. It normally updates itself.
+You need Claude Code 2.1.336 or newer, which came out on 30 November 2026. It normally updates itself.
 
 > [!NOTE]
 > During the installation, Claude Code warns that "a hook may approve or rewrite every tool call". It says that about every mod, because it can't check what code does. This one steps in only when a subagent or a workflow starts, and shows the steps of its own Gemini agents. It doesn't touch what Claude does in your chat.
@@ -96,7 +96,8 @@ Then just work as usual. Claude knows when a job is worth a Gemini agent, and yo
 
 - **You see what Gemini does**, step by step: its commands, edits and searches appear like those of Claude's agents. You can stop an agent or send it a message.
 - **You know who did the work.** Every report ends with the model's name.
-- **Plan mode is respected.** While Claude Code is in plan mode, Gemini's tools for changing files are locked, and it's told to run only commands that look.
+- **Gemini can watch and listen.** Claude can't see videos or hear recordings, but Gemini can: *"Have a subagent watch demo.mp4 and tell me where it gets stuck."*
+- **Plan mode is respected.** While Claude Code is in plan mode, Gemini may only look.
 - **When your Gemini limit is used up**, you see until when, and one click brings back Claude's own agents. Nothing switches behind your back.
 
   <img src="docs/images/limit.png" width="560" alt="Above the message box: “Gemini's limit is used up until 16:36”, with the button “Use Claude's subagents”">
@@ -116,8 +117,8 @@ Then just work as usual. Claude knows when a job is worth a Gemini agent, and yo
 
 Please read this before you switch it on.
 
-- **Gemini works on your real files without asking**, like Claude's agents in auto mode. It can read files anywhere on your computer, edit files and run commands. By default the commands run in Google's sandbox, and Google checks those that have to leave it. That helps, but it's no guarantee. You can [allow more or less](docs/configuration.md#access-what-gemini-may-do-without-asking).
-- **Claude Code's permission questions, rules and hooks don't apply to Gemini's steps.** Claude Code only decides whether an agent or a workflow may start. What it does then is up to `agy`.
+- **Gemini may do what Claude may.** Before Gemini runs a command or opens or changes a file, Claude Code's own rules decide: your permission mode, what you've allowed and what you've banned. Where Claude would have to ask you, you're asked about Gemini's step too. In "Bypass permissions" mode, that means Gemini does almost everything unasked. You can [choose something else](docs/configuration.md#access-what-gemini-may-do).
+- **In auto mode**, Gemini's commands run in Google's sandbox, and Google's own check judges those that have to leave it, as Anthropic's does with Claude's. What looks risky is refused. What you've banned stays banned, and where you want to be asked first, you're asked.
 - **What Gemini works with goes to Google**, under the terms of your Google plan: the task, your `CLAUDE.md` files (the project's, your personal one and `CLAUDE.local.md`), the instructions of your own agents, and the files, command outputs and search results Gemini sees.
 - **The mod itself sends nothing anywhere.** It has no server and collects no data. It never sees your passwords or sign-in keys, because `agy` handles the Google sign-in itself.
 
@@ -128,7 +129,7 @@ Please read this before you switch it on.
 
 - Start a **new** chat and send a message. The button comes when Claude is running, which can take a few seconds.
 - In VS Code, Claude Code first has to trust your folder. Send a message and confirm its question.
-- Check your version. It has to be 2.1.333 or newer. Type `/status` into a chat, or run `claude --version` in a terminal.
+- Check your version. It has to be 2.1.336 or newer. Type `/status` into a chat, or run `claude --version` in a terminal.
 - In the desktop app, mods don't work in SSH and WSL sessions, or in cloud sessions.
 - `/subagents` works even where there's no button. If Claude Code doesn't know the command, the mod isn't installed or is turned off. Look under **Plugins** in the desktop app's sidebar, or run `claude plugin list` in a terminal.
 </details>
@@ -142,9 +143,7 @@ Open a terminal and run `agy login`. If the command isn't found, install `agy` f
 <details>
 <summary><b>Gemini isn't allowed to do something</b></summary>
 
-In the background, `agy` can't ask you, so it refuses what it isn't sure about. The agent's report says what that was, and Claude can do it instead. On computers without Google's sandbox, such as those with Windows 10, and with Google accounts from work, it refuses every command.
-
-To allow more, tell Claude, for example *"Let my Gemini subagents run commands."* [Here's what your choices are](docs/configuration.md#access-what-gemini-may-do-without-asking).
+Then Claude Code's rules don't allow it, you said no, or nobody could be asked, as in `claude -p`. The agent's report says which steps were refused, and Claude can do them instead. To allow more, change Claude Code's permissions, as you would for Claude itself. [All the details](docs/configuration.md#access-what-gemini-may-do).
 </details>
 
 <details>
@@ -208,7 +207,7 @@ claude plugin marketplace remove subagent-switch
 
 After an update, restart Claude Code.
 
-The mod doesn't change your other settings, so there's nothing to undo. If you made your own settings for it, they're in `~/.claude/subagent-switch` (Windows: `C:\Users\<you>\.claude\subagent-switch`). Google's `agy` stays installed, with the conversations it had.
+The mod doesn't change your other settings, so there's nothing to undo. If you made your own settings for it, they're in `~/.claude/subagent-switch` (Windows: `C:\Users\<you>\.claude\subagent-switch`). Google's `agy` stays installed, with the conversations it had. Only its folder `~/.gemini/antigravity-cli/subagent-switch` belongs to the mod.
 
 ## More
 
@@ -216,7 +215,7 @@ The mod doesn't change your other settings, so there's nothing to undo. If you m
 - [Change your Gemini subagents](docs/configuration.md)
 - [Help or report a problem](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md)
 
-**Similar projects.** These also connect Claude Code with Gemini, but in other ways: [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code), [GeminiClaude](https://github.com/Tu2525/GeminiClaude), [clauderipple](https://github.com/PBJ-2/clauderipple).
+**Similar projects.** [cc-multi-cli-plugin](https://github.com/greenpolo/cc-multi-cli-plugin) brings ChatGPT, Gemini and Grok into Claude Code, also as the main AI of a chat. The idea that Claude Code's rules should count for Gemini as well comes from there. [agy-staff](https://github.com/keli-wen/agy-staff) gives Gemini single jobs with commands of its own, and has measured when that pays off. [antigravity-for-claude-code](https://github.com/yuting0624/antigravity-for-claude-code), [GeminiClaude](https://github.com/Tu2525/GeminiClaude) and [clauderipple](https://github.com/PBJ-2/clauderipple) connect the two in yet other ways.
 
 ## License
 

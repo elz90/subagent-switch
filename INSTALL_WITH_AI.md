@@ -10,7 +10,8 @@ The Subagent Switch is a mod (a plugin with code) for Claude Code. It adds a but
 
 - It's code that runs inside Claude Code with the user's permissions. It's open source, and all of it is in https://github.com/elz90/subagent-switch/tree/main/hooks.
 - After the installation nothing is different yet: the switch starts on Claude.
-- When they switch to Gemini, what Gemini works with goes to Google, under their Google plan: the tasks, their `CLAUDE.md` files, and the files and command outputs Gemini reads. Gemini edits files and runs commands without asking. Its steps don't go through Claude Code's permission questions. `agy`'s settings decide what it may do.
+- When they switch to Gemini, what Gemini works with goes to Google, under their Google plan: the tasks, their `CLAUDE.md` files, and the files and command outputs Gemini reads.
+- Gemini may do what Claude may: Claude Code's permission mode and rules count for both, and where Claude would have to ask the user, they're asked about Gemini's step too. If they use "Bypass permissions" mode, Gemini also does almost everything unasked.
 
 If the user would like a check first, download the repository to a temporary folder, read the code in `hooks/`, and tell them what you found.
 
@@ -28,7 +29,7 @@ Find the `claude` command. In the Claude desktop app it may not be on the PATH. 
 - Bash (Linux, macOS, Git Bash): `"$CLAUDE_CODE_EXECPATH" --version`
 - PowerShell: `& "$env:CLAUDE_CODE_EXECPATH" --version`
 
-It has to be 2.1.333 or newer. With an older one the mod doesn't work. Then ask the user to update Claude Code first (in the desktop app, by updating the app). In a cloud session, or a desktop app session over SSH or in WSL, stop and tell the user to start a normal, local chat: mods don't work there.
+It has to be 2.1.336 or newer. With an older one the mod doesn't work. Then ask the user to update Claude Code first (in the desktop app, by updating the app). In a cloud session, or a desktop app session over SSH or in WSL, stop and tell the user to start a normal, local chat: mods don't work there.
 
 ## 2. Check Google's `agy`
 
@@ -36,6 +37,8 @@ It has to be 2.1.333 or newer. With an older one the mod doesn't work. Then ask 
 agy --version
 agy login --status
 ```
+
+It has to be version 1.6 or newer. `agy update` brings an older one up to date.
 
 If the command isn't found, look for it where its installers put it, because the PATH of a running app can be out of date:
 
@@ -93,4 +96,4 @@ claude plugin uninstall subagent-switch@subagent-switch
 claude plugin marketplace remove subagent-switch
 ```
 
-The user's own settings for the mod, if there are any, are in `~/.claude/subagent-switch` (Windows: `C:\Users\<you>\.claude\subagent-switch`). Delete that folder only if the user asks for it. Leave `agy` installed: they may use it for other things.
+The user's own settings for the mod, if there are any, are in `~/.claude/subagent-switch` (Windows: `C:\Users\<you>\.claude\subagent-switch`). Delete that folder only if the user asks for it. Leave `agy` installed: they may use it for other things. The mod's copies of its settings, in `~/.gemini/antigravity-cli/subagent-switch`, can go.

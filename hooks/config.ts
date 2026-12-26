@@ -9,8 +9,12 @@ export type Agent = { name: string; model: string; use: string }
 export type Config = {
   /** In order: the first is the default. */
   agents: Agent[]
-  /** `agy`: Gemini may do what the person's own agy settings allow. `full`: everything, unasked. */
-  access: 'agy' | 'full'
+  /**
+   * `claude`: Gemini may do what Claude may, by Claude Code's mode, rules and questions.
+   * `agy`: the person's own agy settings decide, and what they leave open is asked the same way.
+   * `full`: everything, unasked.
+   */
+  access: 'claude' | 'agy' | 'full'
   /** The agy program, where it isn't found by itself. */
   agy?: string[]
 }
@@ -22,7 +26,7 @@ export const DEFAULTS: Config = {
     { name: 'gemini-hydrogen', model: 'gemini-4-hydrogen-xhigh', use: 'Mid-size alternative when neon is slow or limited.' },
     { name: 'gemini-carbon', model: 'gemini-4-carbon-high', use: 'Alternative large model for a second opinion.' },
   ],
-  access: 'agy',
+  access: 'claude',
 }
 
 const DAY_MS = 86_400_000
@@ -108,7 +112,7 @@ function check(raw: unknown): Config {
     if (typeof model !== 'string' || !/^gemini-[\w.-]+$/.test(model)) throw new Error(`agent "${name}" needs a "model" that starts with "gemini-". Run "agy models" to see yours`)
     return { name, model, use: String(use) }
   })
-  if (access !== 'agy' && access !== 'full') throw new Error('"access" has to be "agy" or "full"')
+  if (access !== 'claude' && access !== 'agy' && access !== 'full') throw new Error('"access" has to be "claude", "agy" or "full"')
   const command = typeof agy === 'string' ? [agy] : agy
   if (command !== undefined && !(Array.isArray(command) && command.length && command.every(part => typeof part === 'string'))) throw new Error('"agy" has to be the path of the agy program')
   return { agents: checked, access, agy: command as string[] | undefined }
@@ -171,18 +175,33 @@ export async function recallModels($: EngineInterface) {
   return kept
 }
 
-/** Asks agy which models the person's plan offers, so that only those are used: once a day, or when one is missing. */
-export async function learnModels($: EngineInterface, isOutdated = false) {
+/** Remembers the models the person's plan offers. */
+export async function noteModels($: EngineInterface, ids: string[]) {
+  offered = new Set(ids)
+  await $.store.set('models', { at: await $.clock.now(), ids })
+}
+
+/** Asks agy once a day which models that are, so that only those are offered to Claude. */
+export async function learnModels($: EngineInterface) {
   const kept = await recallModels($)
-  const now = await $.clock.now()
-  if (kept && !isOutdated && now - kept.at < DAY_MS) return
+  if (kept && (await $.clock.now()) - kept.at < DAY_MS) return
   const agy = await findAgy($)
   if (!agy) return
   const { stdout } = await $.process.run([...agy, 'models'], { timeoutMs: 30_000 })
   const ids = [...stdout.matchAll(/^(gemini-[\w.-]+)[ \t]+\S/gm)].map(([, id]) => id!)
-  if (!ids.length) return
-  offered = new Set(ids)
-  await $.store.set('models', { at: now, ids })
+  if (ids.length) await noteModels($, ids)
+}
+
+/** What is left of the person's Gemini limits, and when they reset. Asking costs nothing. */
+export async function readLimits($: EngineInterface): Promise<{ left: number; until: number }[]> {
+  const agy = await findAgy($)
+  if (!agy) return []
+  const { stdout } = await $.process.run([...agy, 'usage', '--json'], { timeoutMs: 10_000 })
+  type Bucket = { remaining_fraction?: number; reset_time?: string }
+  const groups = (JSON.parse(stdout).command?.data?.groups ?? []) as { name?: string; buckets?: Bucket[] }[]
+  return groups.filter(({ name }) => /gemini/i.test(name ?? '')).flatMap(({ buckets = [] }) => buckets)
+    .map(({ remaining_fraction, reset_time }) => ({ left: Number(remaining_fraction), until: Date.parse(reset_time ?? '') }))
+    .filter(({ left }) => left >= 0).sort((a, b) => a.until - b.until)
 }
 
 /** What Claude is told about using Gemini: the person's own rules.md, or this mod's. */

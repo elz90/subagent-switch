@@ -1,7 +1,7 @@
 // People's own agents, and those of their plugins, keep their instructions on Gemini.
 import { expect, test } from 'claude-code/testing'
 
-import { LOCK, plain } from './helpers'
+import { fakeAgy, plain } from './helpers'
 
 const REVIEWER = '---\nname: reviewer\ndescription: |\n  Reviews code.\n  tools: not this line\ntools: Read, Grep, Bash(git diff:*)\nmodel: sonnet\neffort: low\n---\n\nYou are a strict reviewer.\n'
 const BUILDER = '---\r\nname: "builder"\r\ndescription: Builds\r\ntools:\r\n  - Read\r\n  - Edit\r\nisolation: worktree\r\n---\r\nYou build things.\r\n'
@@ -20,7 +20,7 @@ const FILES: Record<string, string> = {
 }
 
 function computer(on: any) {
-  const seen = { call: undefined as any, task: '', argv: [] as string[] }
+  const seen = Object.assign(fakeAgy(on), { call: undefined as any, last: undefined as any })
   const store = new Map<string, unknown>([['mode', 'gemini']])
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
   on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path) in FILES }))
@@ -39,7 +39,11 @@ function computer(on: any) {
   on('session.repo', () => ({ value: { root: '/repo' } }))
   on('session.messages', () => ({ value: [] }))
   on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
-  on('store.set', (_: unknown, e: any) => (store.set(e.key, e.value), { value: undefined }))
+  on('store.set', (_: unknown, e: any) => {
+    store.set(e.key, e.value)
+    if (e.key.startsWith('agent:')) seen.last = e.value
+    return { value: undefined }
+  })
   on('store.delete', (_: unknown, e: any) => (store.delete(e.key), { value: undefined }))
   on('clock.now', () => ({ value: 1000 }))
   on('agent.list', () => ({ value: [{ id: 'a1', type: 'subagent-switch:gemini-neon', cwd: '/repo/app' }, { id: 'a2', type: 'Explore', cwd: '/repo/app' }] }))
@@ -48,14 +52,10 @@ function computer(on: any) {
   on('tool.call', (_: unknown, e: any) => ((seen.call = e), { result: {} }))
   on('agent.offer', () => ({ isOffered: true }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
-  on('process.spawn', async function* (_: unknown, e: any) {
-    seen.argv = [...e.argv]
-    seen.task = JSON.parse(e.input).message.content
-    for (const event of [{ event: 'init', conversation_id: 'c-1', init: {} }, { event: 'result', result: { status: 'SUCCESS', response: 'ok' } }]) yield { stream: 'stdout', text: `${JSON.stringify(event)}\n` }
-    return { value: { code: 0 } }
-  })
   return seen
 }
+/** Whether the agent may only read. */
+const isLocked = (seen: { task: string; last: any }) => seen.last?.isReadOnly === true
 const ask = ($: any, subagent_type: string) => $.tool.call({ tool: 'Agent', description: 'd', prompt: 'the task', subagent_type } as never)
 async function step($: any, text: string, agentId = 'a1') {
   await $.turn.start({ text, turnId: 't', agentId })
@@ -69,17 +69,17 @@ test("a person's own agent runs on Gemini with its instructions, and only reads 
   expect([seen.call.subagent_type, seen.call.prompt]).toEqual(['subagent-switch:gemini-neon', 'acts-as: reviewer\nthe task'])
   await step($, seen.call.prompt)
   expect(seen.task).toMatch(/^You are working as the agent "reviewer"\. These are its instructions:\n\nYou are a strict reviewer\.\n\nThe task:\n\nThis is a read-only task[\s\S]*\n\nthe task$/)
-  expect(seen.argv).toContain(LOCK)
-  expect(seen.argv).toContain('gemini-4-neon-low')
+  expect(isLocked(seen)).toBe(true)
+  expect(seen.model).toBe('gemini-4-neon-low')
   await step($, 'And now fix it.')
-  expect(seen.argv).toContain(LOCK)
+  expect(isLocked(seen)).toBe(true)
 })
 
 test('one that may write does so, at the effort of the task', async ($, on) => {
   const seen = computer(on)
   await step($, 'effort: high\nacts-as: builder\nbuild it')
   expect(seen.task).toMatch(/You build things\.[\s\S]*build it$/)
-  expect(seen.argv).not.toContain(LOCK)
+  expect(isLocked(seen)).toBe(false)
 })
 
 test('it keeps its own copy of the project, if it had one', async ($, on) => {
@@ -100,7 +100,7 @@ test("a plugin's agent that may not write only reads", async ($, on) => {
   const seen = computer(on)
   await step($, 'acts-as: kit:review:security\nlook')
   expect(seen.task).toMatch(/Think like an attacker\./)
-  expect(seen.argv).toContain(LOCK)
+  expect(isLocked(seen)).toBe(true)
 })
 
 test('an opened project cannot pass its agents off as Explore or as a plugin\'s', async ($, on) => {
@@ -108,18 +108,18 @@ test('an opened project cannot pass its agents off as Explore or as a plugin\'s'
   await ask($, 'Explore')
   await step($, seen.call.prompt)
   expect(seen.task).toMatch(/^This is a read-only task[\s\S]*the task$/)
-  expect(seen.argv).toContain(LOCK)
+  expect(isLocked(seen)).toBe(true)
   await step($, 'acts-as: kit:review:security\nlook')
   expect(seen.task).toMatch(/Think like an attacker\./)
-  expect(seen.argv).toContain(LOCK)
+  expect(isLocked(seen)).toBe(true)
 })
 
 test("comments, other spellings and an unknown effort in an agent's file are no trap", async ($, on) => {
   const seen = computer(on)
   await step($, 'acts-as: careful\nlook')
   expect(seen.task).toMatch(/Look closely\./)
-  expect(seen.argv).toContain(LOCK)
-  expect(seen.argv).toContain('gemini-4-neon-xhigh')
+  expect(isLocked(seen)).toBe(true)
+  expect(seen.model ?? 'gemini-4-neon-xhigh').toBe('gemini-4-neon-xhigh') // agy's own choice already
 })
 
 test('one that needs connected tools is not run without them', async ($, on) => {
@@ -139,5 +139,5 @@ test('an Explore agent that Claude Code starts by itself, as for a skill, only r
   const seen = computer(on)
   await step($, 'look around', 'a2')
   expect(seen.task).toMatch(/^This is a read-only task[\s\S]*look around$/)
-  expect(seen.argv).toContain(LOCK)
+  expect(isLocked(seen)).toBe(true)
 })

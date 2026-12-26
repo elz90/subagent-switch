@@ -32,7 +32,7 @@ jobs:
           - { name: Fedora, system: ubuntu-latest, container: 'fedora:latest', setup: 'dnf install -y git nodejs npm procps-ng' }
           - { name: Arch Linux, system: ubuntu-latest, container: 'archlinux:latest', setup: 'pacman -Syu --noconfirm git nodejs npm procps-ng' }
           # The oldest version that .claude-plugin/plugin.json allows.
-          - { name: Oldest Claude Code, system: ubuntu-latest, version: 2.1.333 }
+          - { name: Oldest Claude Code, system: ubuntu-latest, version: 2.1.336 }
     steps:
       - name: Prepare the system
         if: matrix.setup

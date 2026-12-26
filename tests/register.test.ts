@@ -3,16 +3,16 @@
 // Nothing real is started: the hooks in each test stand for Claude Code and agy.
 import { expect, test } from 'claude-code/testing'
 
-import { LOCK, plain } from './helpers'
+import { ask, command, fakeAgy, news, plain, ran, say, step as begun, think, WAIT } from './helpers'
 
 const geminiMode = (_: unknown, e: any) => ({ value: e.key === 'mode' ? 'gemini' : undefined })
 
 const AGENT = { id: 'a1', type: 'subagent-switch:gemini-helium', cwd: '/work' }
 const CALL = { tool: 'Agent', description: 'd', prompt: 'do it' } as const
 
-/** Stands for Claude Code: one agent, an empty store, and agy answering with `events`. */
-function session(on: any, { type = AGENT.type, mode = 'default', stored = undefined as unknown, waiting = undefined as unknown, events = [] as object[], rows = [] as object[], listed = true, cwd = undefined as string | undefined, onSet = (_: any) => {} } = {}) {
-  const seen = { argv: [] as string[], task: '', cwd: '' as string | undefined, claude: 0, swept: [] as string[] }
+/** Stands for Claude Code: one agent, an empty store, and agy doing `rounds`. */
+function session(on: any, { type = AGENT.type, mode = 'default', stored = undefined as unknown, waiting = undefined as unknown, rows = [] as object[], listed = true, cwd = undefined as string | undefined, onSet = (_: any) => {}, ...agy } = {} as any) {
+  const seen = Object.assign(fakeAgy(on, agy), { claude: 0, swept: [] as string[] })
   on('agent.list', () => ({ value: listed ? [{ ...AGENT, type }] : [] }))
   if (cwd !== undefined) on('session.cwd', () => ({ value: cwd }))
   on('state.get', () => ({ value: { value: mode, version: 1 } }))
@@ -20,7 +20,8 @@ function session(on: any, { type = AGENT.type, mode = 'default', stored = undefi
   on('store.set', (_: unknown, e: any) => (onSet(e), { value: undefined }))
   on('store.delete', () => ({ value: undefined }))
   on('clock.now', () => ({ value: 1000 }))
-  on('fs.exists', () => ({ value: true }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path).endsWith('/agy') }))
   on('process.run', (_: unknown, e: any) => {
     if (e.argv[0] === 'sh') seen.swept.push(e.argv.at(-1))
     return { value: { exitCode: e.argv[0] === 'setpriv' ? 1 : 0, stdout: '', stderr: '' } }
@@ -34,18 +35,8 @@ function session(on: any, { type = AGENT.type, mode = 'default', stored = undefi
     seen.claude++
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
-  on('process.spawn', async function* (_: unknown, e: any) {
-    seen.argv = [...e.argv]
-    seen.task = JSON.parse(e.input).message.content
-    seen.cwd = e.cwd
-    for (const event of events) yield { stream: 'stdout', text: `${JSON.stringify(event)}\n` }
-    if (!events.length) yield { stream: 'stderr', text: 'agy: broken' }
-    return { value: { code: events.length ? 0 : 1 } }
-  })
   return seen
 }
-const init = { event: 'init', conversation_id: 'c-1', init: { model: 'gemini-helium-medium' } }
-const done = { event: 'result', result: { status: 'SUCCESS', response: 'hello' } }
 
 /** The first step of the agent's loop, as Claude Code asks for it: what it streamed and its result. */
 async function step($: any, text: string, model = 'gemini-helium-medium') {
@@ -90,7 +81,7 @@ async function nextStep($: any, index: number) {
 }
 
 test('in auto mode the report is sent through SubagentHandback', async ($, on) => {
-  session(on, { events: [init, done] })
+  session(on)
   await $.session.append(note(NOTE) as never)
   const { result } = await step($, 'hi')
   expect(result.stopReason).toBe('tool_use')
@@ -99,15 +90,14 @@ test('in auto mode the report is sent through SubagentHandback', async ($, on) =
 })
 
 test('a report that did not get through is sent again without starting Gemini again, and then given up on', async ($, on) => {
-  const seen = session(on, { events: [init, done] })
+  const seen = session(on)
   expect((await step($, 'hi')).result.stopReason).toBe('end_turn')
-  seen.argv = []
   await $.session.append(note(AGAIN) as never)
   for (const index of [1, 2]) expect((await nextStep($, index)).toolUses[0].input.message).toMatch(/^hello/)
   const last = await nextStep($, 3)
   expect(last.stopReason).toBe('end_turn')
   expect(last.answer).toMatch(/^hello/)
-  expect(seen.argv.length).toBe(0)
+  expect(seen.starts).toBe(1)
 })
 
 test('forks are refused', async ($, on) => {
@@ -191,7 +181,7 @@ test('workflow scriptPath and saved workflows by name are resolved; built-ins ar
 
 test('workflow agent.spawn forces a Gemini model and turn.step runs unlisted workflow agents with framed headers and session.cwd', async ($, on) => {
   let spawned: any
-  const seen = session(on, { events: [init, done], listed: false, cwd: '/work/.claude/worktrees/wf-1' })
+  const seen = session(on, { listed: false, cwd: '/work/.claude/worktrees/wf-1' })
   on('agent.spawn', (_, e) => ((spawned = e), { model: e.model ?? '', agentId: 'wf-a1' }))
 
   const spawn = { tool_use_id: 't1', prompt: 'check', description: 'd', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude', background: true, fork: false }
@@ -213,15 +203,15 @@ test('workflow agent.spawn forces a Gemini model and turn.step runs unlisted wor
   }
   expect(seen.claude).toBe(0)
   expect(seen.cwd).toBe('/work/.claude/worktrees/wf-1')
-  expect(seen.argv.join(' ')).toContain('--model gemini-helium-low')
-  expect(seen.argv).toContain(LOCK)
+  expect(seen.model).toBe('gemini-helium-low')
+  expect(seen.task).toMatch(/This is a read-only task/)
   const sentPrompt = seen.task
   expect(sentPrompt).toContain('Say hi')
   expect(sentPrompt).not.toMatch(/effort: low|access: read-only/)
 })
 
 test('workflow agent cached by agent.spawn runs on Gemini even if a Claude model is forced on turn.step', async ($, on) => {
-  const seen = session(on, { events: [init, done], listed: false, cwd: '/work' })
+  const seen = session(on, { listed: false, cwd: '/work' })
   on('agent.spawn', (_, e) => ({ model: e.model ?? '', agentId: 'wf-forced' }))
   const spawn = { tool_use_id: 't2', prompt: 'hi', description: 'd', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude', background: true, fork: false }
   await $.agent.spawn({ ...spawn, subagentType: 'subagent-switch:gemini-helium', workflow: { runId: 'wf_2', agentIndex: 1 } } as never)
@@ -233,35 +223,34 @@ test('workflow agent cached by agent.spawn runs on Gemini even if a Claude model
     if (d) break
   }
   expect(seen.claude).toBe(0)
-  expect(seen.argv).toContain('gemini-helium-medium')
+  expect(seen.model).toBe('gemini-helium-medium')
 })
 
 test('Gemini answers the step even when a Claude model is forced on it', async ($, on) => {
-  const seen = session(on, { events: [init, done] })
+  const seen = session(on)
   const { answer } = await step($, 'say hello', 'claude-opus-5-6')
   expect(answer).toMatch(/^hello[\s\S]*gemini-helium-medium · SUCCESS · conversation c-1/)
   expect(seen.claude).toBe(0)
   expect(seen.task).toBe('say hello')
-  expect(seen.argv[0]).toBe('/home/me/.local/bin/agy')
-  expect(seen.argv).not.toContain('--settings')
+  expect(seen.argv.slice(0, 2)).toEqual(['/home/me/.local/bin/agy', 'acp'])
 })
 
 test('an agent only reads while the session is in plan mode', async ($, on) => {
-  const seen = session(on, { mode: 'plan', events: [init, done] })
+  const seen = session(on, { mode: 'plan' })
   await step($, 'look around')
-  expect(seen.argv.at(-1)).toBe(LOCK)
+  expect(seen.mode).toBe('default')
   expect(seen.task).toMatch(/^This is a read-only task/)
 })
 
 test('an agent goes on with its saved conversation', async ($, on) => {
-  const seen = session(on, { stored: { conversation: 'c-9', model: 'gemini-helium-high' }, events: [init, done] })
+  const seen = session(on, { stored: { conversation: 'c-9', model: 'gemini-helium-high' } })
   await step($, 'and now?')
-  expect(seen.argv.join(' ')).toMatch(/gemini-helium-high.*--conversation c-9/)
+  expect([seen.model, seen.of('session/resume')[0].sessionId, seen.of('session/new').length]).toEqual(['gemini-helium-high', 'c-9', 0])
   expect(seen.swept).toEqual([AGENT.id]) // whatever a crash left running is ended first
 })
 
 test('a crash in agy is reported, not passed to Claude', async ($, on) => {
-  const seen = session(on)
+  const seen = session(on, { usual: [{ exit: 1, stderr: 'agy: broken' }] })
   const { answer } = await step($, 'say hello')
   expect(answer).toMatch(/Gemini run failed: agy stopped without a result. agy: broken/)
   expect(seen.claude).toBe(0)
@@ -275,27 +264,27 @@ test('a copy of the main conversation is refused, not run on Claude', async ($, 
 
 test('a finished agent goes on with the conversation its report names, and repeats nothing', async ($, on) => {
   const id = '01234567-89ab-cdef-0123-456789abcdef'
-  const seen = session(on, { waiting: { text: 'the first task', done: 0 }, events: [init, done], rows: [{ role: 'assistant', text: `ok\n\n[gemini-neon · SUCCESS · conversation ${id}]`, toolUses: [] }] })
+  const seen = session(on, { waiting: { text: 'the first task', done: 0 }, rows: [{ role: 'assistant', text: `ok\n\n[gemini-neon · SUCCESS · conversation ${id}]`, toolUses: [] }] })
   await step($, 'and now?')
-  expect(seen.argv).toContain(id)
+  expect(seen.of('session/resume')[0].sessionId).toBe(id)
   expect(seen.task).toBe('and now?')
 })
 
 test('a message Gemini never got is sent along with the next one', async ($, on) => {
-  const seen = session(on, { waiting: { text: 'effort: low\npaint it red', done: 0 }, events: [init, done] })
+  const seen = session(on, { waiting: { text: 'effort: low\npaint it red', done: 0 } })
   await step($, 'try again')
   expect(seen.task).toBe('paint it red\n\ntry again')
-  expect(seen.argv).toContain('gemini-helium-low')
+  expect(seen.model).toBe('gemini-helium-low')
 })
 
 test('nor is one lost that was sent after a finished job', async ($, on) => {
-  const seen = session(on, { waiting: { text: 'fix bug B', done: 1 }, events: [init, done], rows: [{ role: 'assistant', text: 'ok\n\n[gemini-neon · SUCCESS · conversation 0b1c2d3e-0000-4000-8000-000000000000]', toolUses: [] }] })
+  const seen = session(on, { waiting: { text: 'fix bug B', done: 1 }, rows: [{ role: 'assistant', text: 'ok\n\n[gemini-neon · SUCCESS · conversation 0b1c2d3e-0000-4000-8000-000000000000]', toolUses: [] }] })
   await step($, 'and?')
   expect(seen.task).toBe('fix bug B\n\nand?')
 })
 
 test('what the person types just as Gemini finishes is not lost, and a task is not sent twice', async ($, on) => {
-  const seen = session(on, { events: [init, done] })
+  const seen = session(on)
   const type = (text: string, door: string) => $.session.append({ message: { type: 'user', role: 'user', content: [{ type: 'text', text }] }, door, origin: { kind: 'composer' }, uuid: crypto.randomUUID(), agentId: AGENT.id } as never)
   await $.turn.start({ text: 'the task', turnId: 't', agentId: AGENT.id } as never)
   await type('the task', 'prompt')
@@ -310,42 +299,107 @@ test('what the person types just as Gemini finishes is not lost, and a task is n
   expect(seen.task).toBe('one more thing')
 })
 
-test('an answer that comes only with the result is not lost to an empty line', async ($, on) => {
-  session(on, { events: [init, { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: '\n' } }, { event: 'result', result: { status: 'SUCCESS', response: 'The answer.' } }] })
-  expect((await step($, 'hi')).answer).toMatch(/The answer\./)
-})
+for (const from of ['the rules in force', 'the settings, where Claude Code tells no more'] as const) {
+  test(`bans on an agent stay in force: ${from}`, async ($, on) => {
+    const deny = ['Agent(Explore)', 'Task(general-purpose)', 'Agent(deploy*)', 'Bash(rm *)']
+    on('store.get', geminiMode)
+    on('clock.now', () => ({ value: 1000 }))
+    on('state.get', () => ({ value: { value: from === 'the rules in force' ? { rules: deny.map(rule => ({ behavior: 'deny', rule })) } : undefined, version: 1 } }) as never)
+    on('settings.read', () => ({ value: { permissions: { deny } } }))
+    const sent: any[] = []
+    on('tool.call', (_, e) => (sent.push(e), { result: {} }) as never)
+    // For a banned one, Claude Code hears what Claude asked for, and says no itself.
+    for (const subagent_type of ['Explore', 'explore', undefined, 'deployer', 'Plan']) await $.tool.call({ ...CALL, subagent_type } as never)
+    expect(sent.map(e => e.subagent_type)).toEqual(['Explore', 'explore', undefined, 'deployer', 'subagent-switch:gemini-neon'])
+    const { deny: no } = await $.tool.call({ ...CALL, subagent_type: 'subagent-switch:gemini-neon', prompt: 'acts-as: deployer\ngo' } as never) as any
+    expect([no, sent.length]).toEqual(['The user\'s rules ban the agent "deployer".', 5])
+  })
+}
 
-test("Claude Code's own bans on an agent or a workflow stay in force", async ($, on) => {
-  on('store.get', geminiMode)
-  on('clock.now', () => ({ value: 1000 }))
-  on('settings.read', () => ({ value: { permissions: { deny: ['Agent(Explore)', 'Workflow(deploy*)', 'Bash(rm *)'] } } }))
-  const sent: any[] = []
-  on('tool.call', (_, e) => (sent.push(e), { result: {} }) as never)
-  await $.tool.call({ ...CALL, subagent_type: 'Explore' } as never)
-  await $.tool.call({ ...CALL, subagent_type: 'Plan' } as never)
-  await $.tool.call({ tool: 'Workflow', name: 'deploy-all' } as never)
-  expect(sent.map(e => e.subagent_type ?? e.name)).toEqual(['Explore', 'subagent-switch:gemini-neon', 'deploy-all'])
-})
+// Claude Code checks a call in the form in which it's started. There, a prepared workflow has no name.
+for (const [name, verdict, checked, hasStarted] of [['deploy', { decision: 'deny', rule: 'Workflow(deploy)' }, 'deploy', false], ['ship', { decision: 'ask', rule: 'Workflow(ship)' }, 'a script', false], ['tidy', { decision: 'ask' }, 'a script', true]] as const) {
+  test(`the rules for a workflow's name count, although it's started in another form: ${name}`, async ($, on) => {
+    on('store.get', geminiMode)
+    on('clock.now', () => ({ value: 1000 }))
+    on('env.get', () => ({ value: undefined }))
+    on('session.cwd', () => ({ value: '/work' }))
+    on('fs.list', () => ({ value: [] }))
+    on('fs.read', () => ({ value: "export const meta = { name: 'x', description: 'y' }\nreturn 1" }))
+    const checks: string[] = []
+    let started = 0
+    on('tool.check', (_, e) => (checks.push((e.input as any).name ?? 'a script'), (e.input as any).name ? verdict as never : { decision: 'allow' }))
+    on('tool.call', () => (started++, { result: {} }) as never)
+    const result = await $.tool.call({ tool: 'Workflow', name } as never) as any
+    // Nobody is there to say yes to a question.
+    expect([checks[0], checks.at(-1), Boolean(result.isError), started]).toEqual([name, checked, !hasStarted, hasStarted ? 1 : 0])
+  })
+}
+
+/** The row that a step of the agent's asks Claude Code to show, and what comes of it. */
+const row = ($: any, chunks: any[]) => {
+  const { id, name } = chunks.find(chunk => chunk.kind === 'tool')
+  return $.tool.call({ tool: name, ...JSON.parse(chunks.find(chunk => chunk.kind === 'input').json), tool_use_id: id, agentId: AGENT.id } as never) as Promise<any>
+}
 
 test('a command Gemini ran is shown, never run again, and a failed one is marked', async ($, on) => {
-  const tool = (state: string, output?: string) => ({ event: 'step_update', step_update: { step_index: 2, state, step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'ls /no' }, output } } })
-  session(on, { events: [init, tool('ACTIVE'), tool('DONE', 'Command exited with code 2.\n\nCommand output:\nno such folder\r\n'), done] })
-  let ran = 0
-  on('tool.call', () => (ran++, { result: 'RAN' }) as never)
+  session(on, { usual: [begun('s1', command('ls /no', 'in_progress')), news('s1', ran('no such folder\r\n', 2)), say('done')] })
+  let ranAgain = 0
+  on('tool.call', () => (ranAgain++, { result: 'RAN' }) as never)
   const { chunks } = await step($, 'list it')
-  const { id, name } = chunks.find(c => c.kind === 'tool')
-  expect([name, chunks.find(c => c.kind === 'input').json]).toEqual(['mcp__subagent-switch__run_command', '{"command":"ls /no"}'])
-  const row: any = await $.tool.call({ tool: 'mcp__subagent-switch__run_command', command: 'ls /no', tool_use_id: id, agentId: AGENT.id } as never)
-  expect(row.deny ?? row.text).toMatch(/Exit code 2\nno such folder/)
-  expect(ran).toBe(0)
+  expect([chunks.find(c => c.kind === 'tool').name, chunks.find(c => c.kind === 'input').json]).toEqual(['mcp__subagent-switch__run_command', '{"command":"ls /no"}'])
+  const shown = await row($, chunks)
+  expect(shown.deny).toBe('Exit code 2\nno such folder')
+  expect(ranAgain).toBe(0)
+  expect((await nextStep($, 1)).answer).toMatch(/^done/)
+})
+
+test('an edit is shown as the lines that changed', async ($, on) => {
+  session(on, { usual: [begun('s1', { name: 'edit_file', kind: 'edit', status: 'completed', rawInput: { Path: '/work/a.txt', Edits: [{}] }, content: [{ type: 'diff', path: '/work/a.txt', oldText: 'one\ntwo\nthree\n', newText: 'one\n2\nthree\n' }] })] })
+  const { chunks } = await step($, 'change it')
+  expect(JSON.parse(chunks.find(c => c.kind === 'input').json)).toEqual({ file_path: '/work/a.txt', change: '- two\n+ 2' })
+  expect((await row($, chunks)).result).toBe('- two\n+ 2')
+})
+
+test("Gemini's thoughts are shown, and are no part of its report", async ($, on) => {
+  session(on, { usual: [think('Hmm.'), say('hello')] })
+  const { chunks, answer } = await step($, 'hi')
+  expect(chunks[0]).toEqual({ kind: 'thinking', index: 0, text: 'Hmm.' })
+  expect(answer).toMatch(/^hello\n\n\[gemini-helium-medium · SUCCESS/)
+})
+
+test('one message of Gemini\'s is not glued to the next', async ($, on) => {
+  session(on, { usual: [say('I looked', 'step-1'), say(' around.', 'step-1'), say('All is well.', 'step-2')] })
+  expect((await step($, 'hi')).answer).toMatch(/^I looked around\.\n\nAll is well\.\n\n\[gemini/)
+})
+
+test('a message to a working agent reaches it without interrupting it', async ($, on) => {
+  const seen = session(on, { rounds: [[begun('s1', command('npm test', 'in_progress')), news('s1', ran('ok')), WAIT, say('blue it is')]] })
+  const { chunks } = await step($, 'paint it red')
+  await row($, chunks)
+  await $.session.append({ message: { type: 'user', role: 'user', content: [{ type: 'text', text: 'no, blue' }] }, door: 'delivery', origin: { kind: 'agent' }, uuid: crypto.randomUUID(), agentId: AGENT.id } as never)
+  expect((await nextStep($, 1)).answer).toMatch(/^blue it is\n\n\[gemini-helium-medium · SUCCESS/)
+  expect([seen.starts, seen.tasks]).toEqual([1, ['paint it red', 'no, blue']])
+})
+
+test('after a job, agy may end by itself, because it still saves the conversation', async ($, on) => {
+  const seen = session(on)
+  await step($, 'hi')
+  await step($, 'again')
+  expect([seen.starts, seen.ends >= 1, seen.of('session/resume').length]).toEqual([2, true, 0])
+})
+
+test("where Google turns a task away before anything happened, it's tried again, but not when a limit is reached", async ($, on) => {
+  const hiccup = { fail: { code: -32603, message: 'Internal error', data: { details: 'failed to start conversation' } } }
+  const seen = session(on, { rounds: [[hiccup], [hiccup]] })
+  expect((await step($, 'hi')).answer).toMatch(/^hello/)
+  expect([seen.starts, seen.tasks]).toEqual([3, ['hi', 'hi', 'hi']])
 })
 
 test("Google's limit message is passed on, and the switch remembers when it resets", async ($, on) => {
   const set: any[] = []
-  const error = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h32m5s.'
-  session(on, { events: [init, { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'half' } }, { event: 'result', result: { status: 'ERROR', response: '', error } }], onSet: e => set.push(e) })
-  on('clock.sleep', () => ({ value: undefined }))
+  const seen = session(on, { usual: [say('half'), { fail: { code: -32603, message: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h32m5s.' } }], onSet: (e: any) => set.push(e) })
   const { answer } = await step($, 'hi')
-  expect(answer).toMatch(/Gemini did not finish: ERROR\. Individual quota reached/)
+  expect(answer).toMatch(/^half\n\nGemini did not finish: ERROR\. Individual quota reached/)
   expect(set.find(e => e.key === 'limit')?.value).toBe(1000 + (3 * 3600 + 32 * 60 + 5) * 1000)
+  expect(seen.starts).toBe(1)
 })

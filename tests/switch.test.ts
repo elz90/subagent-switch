@@ -9,7 +9,7 @@ const BAND = { plugin: 'subagent-switch', component: 'AbovePrompt', requestId: '
 const SPAWN = { tool_use_id: 't', prompt: 'p', description: 'd', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude', background: true, fork: false }
 
 /** Stands for Claude Code: a store, the person's settings, an installed agy and what they see. */
-function world(on: any, { mode = undefined as string | undefined, limit = 0, deny = [] as string[], hasAgy = true, isSignedIn = true, isBroken = false, ownRules = undefined as string | undefined } = {}) {
+function world(on: any, { mode = undefined as string | undefined, limit = 0, deny = [] as string[], hasAgy = true, isSignedIn = true, isBroken = false, ownRules = undefined as string | undefined, usage = undefined as object | undefined } = {}) {
   const store = new Map<string, unknown>([['limit', limit], ...(mode ? [['mode', mode] as const] : [])])
   const seen = { store, toasts: [] as string[], notes: [] as any[], isCompacted: false }
   on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
@@ -17,8 +17,9 @@ function world(on: any, { mode = undefined as string | undefined, limit = 0, den
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
   on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path).endsWith('/agy') ? hasAgy : plain(e.path).endsWith('/rules.md') && ownRules !== undefined }))
   on('fs.read', (_: unknown, e: any) => ({ value: plain(e.path).startsWith('/home/me/') ? ownRules : 'THE RULES for {default}' }))
-  on('process.run', () => {
+  on('process.run', (_: unknown, e: any) => {
     if (isBroken) throw new Error('spawn EACCES')
+    if (e.argv.includes('usage')) return { value: { exitCode: 0, stdout: usage ? JSON.stringify(usage) : 'not JSON', stderr: '' } }
     return { value: { exitCode: isSignedIn ? 0 : 1, stdout: isSignedIn ? 'Signed in as me' : '', stderr: isSignedIn ? '' : "Error: not signed in; run 'agy login' to sign in" } }
   })
   on('settings.read', () => ({ value: { permissions: { deny } } }))
@@ -56,6 +57,20 @@ for (const [what, setup, says] of [['agy is missing', { hasAgy: false }, /isn't 
     await ui.unmount()
   })
 }
+
+const usage = (...buckets: [number, string][]) => ({ command: { data: { groups: [{ name: 'Other models', buckets: [{ remaining_fraction: 0 }] }, { name: 'Gemini Models', buckets: buckets.map(([remaining_fraction, reset_time]) => ({ remaining_fraction, reset_time })) }] } } })
+
+test("switching to Gemini says what is left of the person's limits", async ($, on) => {
+  const seen = world(on, { limit: 5000, usage: usage([0.0876, '1970-01-04T12:00:00Z'], [0.5, '1970-01-01T03:00:00Z']) })
+  expect(await command($, 'gemini')).toMatch(/^Subagents are Gemini now.*first\. Left of your Gemini limit: 50% until \d\d:00, and 8% until \w{3} Jan 0\d, \d\d:00\.$/)
+  expect(seen.store.get('limit')).toBe(0) // it works again
+})
+
+test('and when one is used up', async ($, on) => {
+  const seen = world(on, { usage: usage([0, '1970-01-01T03:00:00Z']) })
+  expect(await command($, '')).toMatch(/^Subagents are Claude\. .* Left of your Gemini limit: 0% until \d\d:00\.$/)
+  expect(seen.store.get('limit')).toBe(3 * 3_600_000)
+})
 
 test("the way back to Claude is always open, and says which of Claude's agents the settings block", async ($, on) => {
   const seen = world(on, { mode: 'gemini', deny: ['Bash(rm *)', 'Agent(Explore)', 'AgentX'] })

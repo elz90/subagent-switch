@@ -9,7 +9,7 @@ You don't have to edit anything yourself. Say it in any chat:
 - "Make Helium my default Gemini subagent."
 - "Put Hydrogen before Neon."
 - "Add a Gemini subagent for translations that uses Hydrogen at low effort."
-- "Let my Gemini subagents do everything without being blocked."
+- "Let my Gemini subagents do everything without asking me."
 
 The mod comes with a skill that shows Claude how. You can also start it yourself with `/subagent-switch:gemini-subagents`.
 
@@ -36,7 +36,7 @@ These are the default settings. Copy them and change what you like:
     { "name": "gemini-hydrogen", "model": "gemini-4-hydrogen-xhigh", "use": "Mid-size alternative when neon is slow or limited." },
     { "name": "gemini-carbon", "model": "gemini-4-carbon-high", "use": "Alternative large model for a second opinion." }
   ],
-  "access": "agy"
+  "access": "claude"
 }
 ```
 
@@ -85,35 +85,55 @@ A specialist of your own next to the default:
 Claude can put these at the top of a task, and you can ask for them in your own words ("have Gemini look at this at low effort, without changing anything"):
 
 - `effort: low`, `medium`, `high` or `xhigh`: another effort for this task.
-- `access: read-only`: Gemini's tools for changing files are locked, and it's told to only look.
+- `access: read-only`: Gemini may [only look](#tasks-that-only-look).
 
-## `access`: what Gemini may do without asking
-
-Gemini works in the background, so nobody can answer when it would like to ask for permission.
+## `access`: what Gemini may do
 
 | Value | What it means |
 | --- | --- |
-| `"agy"` (default) | Your settings for Google's `agy` program decide. If you haven't changed them, that's its auto mode: Gemini reads files anywhere on your computer, edits files, and runs commands in a sandbox without a network. Google checks the commands that have to leave the sandbox, and refuses some. |
-| `"full"` | Gemini does everything without a check and without a sandbox. Only what you've banned in `agy` yourself stays banned. |
+| `"claude"` (default) | Gemini may do what Claude may. Claude Code's permission mode and your rules decide, and where Claude would have to ask you, you're asked about Gemini's step too. |
+| `"agy"` | Your settings for Google's `agy` program decide. If you haven't changed them, that's its auto mode, with a sandbox if your computer has one. Only what `agy` would ask you about is decided by Claude Code. |
+| `"full"` | Gemini does everything without a check. |
 
-**Auto mode is a check, not a wall.** What a task clearly asks for, it usually allows, even deleting a folder or pushing to GitHub. So Claude is told to rule such things out in its tasks, unless you want them.
+What you've banned in `agy`'s own settings stays banned, whatever you choose here. What you've allowed there counts only with `"agy"`. Mind that on Windows, `agy` ignores simple rules for commands, such as `command(git push)`. There it needs a pattern: `command(regex:.*git push.*)`.
 
-**Without Google's sandbox, `agy` refuses every command.** That's so on Windows 10, on Windows 11 before version 24H2 with the update of August 2026, on some Linux systems, and with Google accounts from work or school. Gemini can still read and edit files whose path it knows, but it can't search folders or run tests, and you get a note about that. You have two choices:
+### With `"claude"`
 
-- **Allow only commands that look.** Tell Claude: *"Let my Gemini subagents run commands that only look."* It then adds the rule below to `agy`'s own settings. With it, Gemini can list, read and search files and look into Git, but not run tests.
-- **Allow everything:** set `"access": "full"`. Do that only where you'd let Claude Code run in "Bypass permissions" mode too.
+**Your permission rules in Claude Code count for both.** With `Bash(git push:*)` under "deny", Gemini can't push either. With `Read(./.env)` there, it can't open that file, and can't use commands such as `cat` on it either. With `Bash(npm test:*)` under "allow", it runs your tests without asking. Rules for `Edit`, `WebSearch` and MCP tools count too.
 
-`agy`'s own settings are in `~/.gemini/antigravity-cli/settings.json` (Windows: `C:\Users\<you>\.gemini\antigravity-cli\settings.json`). They also count when you use `agy` yourself. This is the rule for commands that only look. If there's an `"allow"` list already, add it there:
+On Windows, Gemini works in PowerShell. Your rules for `Bash` count there as well, whatever PowerShell calls the same thing: `Bash(rm:*)` is also about `Remove-Item` and `del`.
 
-```json
-{
-  "permissions": {
-    "allow": ["command(regex:^(ls|dir|cat|type|head|tail|wc|pwd|grep|findstr|Get-ChildItem|gci|Get-Content|gc|Select-String|sls|git (status|log|diff|show|blame|ls-files))( [^;&|<>`$()\\r\\n]*)?$)"]
-  }
-}
-```
+| Claude Code's mode | What happens with a step that no rule mentions |
+| --- | --- |
+| Ask permissions | You're asked, unless the step only looks |
+| Accept edits | Gemini edits files in the project. You're asked about commands |
+| Auto | Gemini changes files in the project and runs commands in Google's sandbox. [More about that](#auto-mode) |
+| Bypass permissions | It's done. You're asked only where Claude would be as well, as before `rm -rf /` |
+| Plan | Gemini may only look |
 
-**In read-only tasks and in Claude Code's plan mode**, Gemini's tools for changing files are locked, whatever you choose here. It may still run commands, because it has no other way to search, and is told to use only those that look. Claude's own Explore agent works the same way.
+Good to know:
+
+- **"Yes, and don't ask again"** counts for all of Gemini's commands in that project, not only for similar ones. Your bans and the rules under "ask" stay in force, and you're still asked about commands as dangerous as `rm -rf /` and about files outside the project.
+- **Where nobody can be asked**, as in `claude -p`, the step is refused. Gemini goes on without it, and the report says so.
+- **Hooks** that you've set up for Claude's tools don't see Gemini's steps.
+- **Claude Code's sandbox** doesn't cover Gemini's commands. If yours is on, you're asked about commands that Claude could run in it unasked.
+- **Web searches** aren't asked about, unless a rule of yours is about `WebSearch`.
+- **What Gemini types into a running program** is asked about like a command.
+- **Your own settings for `agy`** stay as they are. The mod puts its own, which make `agy` ask first, into `~/.gemini/antigravity-cli/subagent-switch`. You can delete that folder at any time.
+
+### Auto mode
+
+Claude Code's own check judges only what Claude does. For Gemini, Google's auto mode takes its place:
+
+- **Commands** run in a sandbox, without internet and with few places outside your project where they could change anything. If one has to leave the sandbox, a second Gemini judges it. What that finds risky, such as `git push`, is refused.
+- **Files** in your project are Gemini's to change. You're asked about others, and about those that steer other programs, such as Git's hooks or `.npmrc`. Reading is fine everywhere, as it is for Claude.
+- **Your rules** come first: what you've banned stays banned, and where you want to be asked, you're asked. That's also the case before a whole project is deleted.
+
+If your computer or your Google account doesn't have this mode, you're asked about commands instead.
+
+### Tasks that only look
+
+In read-only tasks and in Claude Code's plan mode, Gemini's tools for changing files are locked, and only commands that look are allowed, such as `ls`, `grep` or `git log`. Claude Code judges that, as it does for Claude. This applies whatever you choose above.
 
 ## `agy`: where the program is
 

@@ -1,18 +1,15 @@
 // Finding agy on every system, the settings file, and what happens while Gemini isn't set up.
 import { expect, test } from 'claude-code/testing'
 
-import { LOCK, plain } from './helpers'
+import { EVERYTHING, fakeAgy, plain, say } from './helpers'
 
 const AGENT = { id: 'a1', type: 'subagent-switch:gemini-neon' }
-const init = { event: 'init', conversation_id: 'c-1', init: { model: 'gemini-4-neon-xhigh' } }
-const said = { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'hello' } }
-const done = { event: 'result', result: { status: 'SUCCESS', response: 'hello' } }
 const LINUX = { HOME: '/home/me', PATH: '/usr/bin:/bin' }
 const WINDOWS = { OS: 'Windows_NT', USERPROFILE: 'C:\\Users\\me', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local', PATH: 'C:\\Windows;C:\\Tools' }
 
-/** A computer: its environment variables, its files, and an agy that says `out`. */
-function computer(on: any, { env = LINUX as Record<string, string>, files = {} as Record<string, string>, folders = {} as Record<string, string[]>, events = [init, said, done] as object[], rounds = [] as object[][], stderr = '', cwd = '/work', models = undefined as string[] | undefined, hasGuard = false } = {}) {
-  const seen = { sent: undefined as any, argv: [] as string[], task: '', registered: [] as any[], toasts: [] as string[], store: new Map<string, unknown>([['mode', 'gemini']]), ran: [] as string[][] }
+/** A computer: its environment variables, its files, and an agy. */
+function computer(on: any, { env = LINUX as Record<string, string>, files = {} as Record<string, string>, folders = {} as Record<string, string[]>, cwd = '/work', models = undefined as string[] | undefined, hasGuard = false, ...agy } = {} as any) {
+  const seen = Object.assign(fakeAgy(on, { ...(models && { models }), ...agy }), { call: undefined as any, registered: [] as any[], toasts: [] as string[], store: new Map<string, unknown>([['mode', 'gemini']]), ran: [] as string[][] })
   on('env.get', (_: unknown, e: any) => ({ value: env[e.name] }))
   on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path) in files }))
   on('fs.read', (_: unknown, e: any) => {
@@ -20,7 +17,7 @@ function computer(on: any, { env = LINUX as Record<string, string>, files = {} a
     if (plain(e.path).endsWith('/rules.md')) return { value: 'Use {default}.' }
     throw new Error('ENOENT')
   })
-  on('fs.list', (_: unknown, e: any) => ({ value: (folders[plain(e.path)] ?? []).map(name => ({ name, kind: 'dir', size: 0, mtimeMs: 0, isLink: false })) }))
+  on('fs.list', (_: unknown, e: any) => ({ value: (folders[plain(e.path)] ?? []).map((name: string) => ({ name, kind: 'dir', size: 0, mtimeMs: 0, isLink: false })) }))
   on('fs.ancestors', () => ({ value: [] }))
   on('store.get', (_: unknown, e: any) => ({ value: seen.store.get(e.key) }))
   on('store.set', (_: unknown, e: any) => (seen.store.set(e.key, e.value), { value: undefined }))
@@ -36,17 +33,10 @@ function computer(on: any, { env = LINUX as Record<string, string>, files = {} a
   on('ui.toast', (_: unknown, e: any) => (seen.toasts.push(e.text), { value: undefined }))
   on('command.register', () => ({ value: undefined }))
   on('agent.register', (_: unknown, e: any) => (seen.registered.push(e), { value: undefined }))
-  on('process.run', (_: unknown, e: any) => (seen.ran.push([...e.argv]), { value: { exitCode: e.argv[0] === 'setpriv' && !hasGuard ? 1 : 0, stdout: e.argv.includes('models') ? (models ?? []).map(id => `${id}\tName\n`).join('') : '', stderr: '' } }))
-  on('tool.call', (_: unknown, e: any) => ((seen.sent = e), { result: {} }))
+  on('process.run', (_: unknown, e: any) => (seen.ran.push([...e.argv]), { value: { exitCode: e.argv[0] === 'setpriv' && !hasGuard ? 1 : 0, stdout: e.argv.includes('models') ? (models ?? []).map((id: string) => `${id}\tName\n`).join('') : '', stderr: '' } }))
+  on('tool.call', (_: unknown, e: any) => ((seen.call = e), { result: {} }))
   on('agent.offer', () => ({ isOffered: true }))
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
-  on('process.spawn', async function* (_: unknown, e: any) {
-    seen.argv = [...e.argv]
-    seen.task = JSON.parse(e.input).message.content
-    if (stderr) yield { stream: 'stderr', text: stderr }
-    for (const event of rounds.shift() ?? events) yield { stream: 'stdout', text: `${JSON.stringify(event)}\n` }
-    return { value: { code: 0 } }
-  })
   return seen
 }
 async function step($: any, text: string) {
@@ -72,7 +62,7 @@ for (const [name, setup, found] of [
     const seen = computer(on, setup as never)
     expect((await step($, 'hi')).answer).toMatch(/^hello/)
     expect(seen.argv[0]).toBe(found)
-    expect(seen.argv).toContain('--input-format')
+    expect(seen.argv).toContain('acp')
   })
 }
 
@@ -96,25 +86,26 @@ test('without agy, the agent says how to get it, and nothing goes to Claude', as
 })
 
 test('without a sign-in, the agent says so at once instead of waiting', async ($, on) => {
-  computer(on, { files: { '/home/me/.local/bin/agy': '' }, events: [], stderr: 'Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/...' })
+  computer(on, { files: { '/home/me/.local/bin/agy': '' }, refuses: { 'session/new': { code: -32000, message: 'Authentication required' } } })
   expect((await step($, 'hi')).answer).toMatch(/^Gemini run failed: .*isn't signed in/)
 })
 
 test('a task that begins with a slash is no command for agy', async ($, on) => {
   const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' } })
   await step($, '/etc/hosts: what is in it?')
-  expect(seen.task).toBe('/etc/hosts: what is in it?')
-  expect(seen.argv).toContain('--disable-slash-commands')
+  expect(seen.task).toBe('The task:\n\n/etc/hosts: what is in it?')
 })
 
-test('when a model is gone, the plan is looked at again', async ($, on) => {
-  const models = ['gemini-4-neon-high']
-  const gone = { event: 'result', result: { status: 'ERROR', response: '', error: 'invalid model selection (--model "gemini-4-neon-xhigh")' } }
-  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, models, rounds: [[gone]] })
-  on('clock.sleep', () => ({ value: undefined }))
+test('with another plan than before, the models of the new one are used at once', async ($, on) => {
+  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, models: ['gemini-helium-high', 'gemini-4-neon-high'] })
   seen.store.set('models', { at: 900, ids: ['gemini-4-neon-xhigh'] })
-  expect((await step($, 'hi')).answer).toMatch(/^hello/)
-  expect(seen.argv).toContain('gemini-4-neon-high')
+  expect((await step($, 'hi')).answer).toMatch(/^hello\n\n\[gemini-4-neon-high · SUCCESS/)
+  expect([seen.model, (seen.store.get('models') as any).ids]).toEqual(['gemini-4-neon-high', ['gemini-helium-high', 'gemini-4-neon-high']])
+})
+
+test('an agy from before this way of talking to it is named as the problem', async ($, on) => {
+  computer(on, { files: { '/home/me/.local/bin/agy': '' }, isOld: true })
+  expect((await step($, 'hi')).answer).toMatch(/^Gemini run failed: agy didn't start as it should\. .*agy update/)
 })
 
 test('a long task goes in through standard input, not the command line', async ($, on) => {
@@ -127,24 +118,25 @@ test('a long task goes in through standard input, not the command line', async (
 
 test('the settings file changes the agents, their order and the default', async ($, on) => {
   const config = { agents: [{ name: 'quick', model: 'gemini-helium-low', use: 'Small things.' }, { name: 'gemini-neon', model: 'gemini-4-neon-high', use: 'Big things.' }], access: 'full' }
-  const seen = computer(on, { files: { '/home/me/.claude/subagent-switch/config.json': JSON.stringify(config), '/home/me/.local/bin/agy': '' } })
+  const seen = computer(on, { files: { '/home/me/.claude/subagent-switch/config.json': JSON.stringify(config), '/home/me/.local/bin/agy': '' }, models: ['gemini-helium-low', 'gemini-4-neon-high'] })
   await begin($)
   expect(seen.registered.map(agent => [agent.name, agent.model])).toEqual([['quick', 'gemini-helium-low'], ['gemini-neon', 'gemini-4-neon-high']])
   await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p' } as never)
-  expect(seen.sent.subagent_type).toBe('subagent-switch:quick')
+  expect(seen.call.subagent_type).toBe('subagent-switch:quick')
   await step($, 'hi')
-  expect(seen.argv).toContain('gemini-4-neon-high')
-  expect(seen.argv).toContain('--dangerously-skip-permissions')
+  expect([seen.model, seen.argv.at(-1)]).toEqual(['gemini-4-neon-high', '--dangerously-skip-permissions'])
 })
 
-test('full access is off by default, and a read-only task has its file tools locked even then', async ($, on) => {
+test('full access has to be chosen, and a read-only task has to ask even then', async ($, on) => {
   const seen = computer(on, { files: { '/home/me/.claude/subagent-switch/config.json': '{ "access": "full" }', '/home/me/.local/bin/agy': '' } })
   await step($, 'hi')
   expect(seen.argv).not.toContain('--dangerously-skip-permissions')
   await begin($)
+  await step($, 'hi')
+  expect([seen.argv.at(-1), seen.settings]).toEqual(['--dangerously-skip-permissions', undefined])
   await step($, 'access: read-only\nlook')
-  expect(seen.argv).toContain('--dangerously-skip-permissions')
-  expect(seen.argv).toContain(LOCK)
+  expect(seen.argv).not.toContain('--dangerously-skip-permissions')
+  expect(seen.settings.permissions).toEqual({ ask: EVERYTHING })
 })
 
 for (const [mistake, says] of [['{ agents: }', /config\.json has a mistake/], ['{ "agents": [] }', /at least one agent/], ['{ "agents": [{ "name": "x", "model": "claude-opus-5" }] }', /starts with "gemini-"/], ['{ "access": "all" }', /"access" has to be/]] as const) {
@@ -164,7 +156,7 @@ test("only models the person's Google plan has are offered, and the first of the
   const offer = async (name: string) => (await $.agent.offer({ agent: `subagent-switch:${name}`, description: '', source: 'x', provider: { plugin: 'subagent-switch', tier: 'user' } } as never)).isOffered
   expect([await offer('gemini-neon'), await offer('gemini-helium'), await offer('gemini-hydrogen'), await offer('gemini-carbon')]).toEqual([false, true, false, true])
   await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p' } as never)
-  expect(seen.sent.subagent_type).toBe('subagent-switch:gemini-helium')
+  expect(seen.call.subagent_type).toBe('subagent-switch:gemini-helium')
 })
 
 for (const [what, models, used] of [
@@ -176,68 +168,28 @@ for (const [what, models, used] of [
     await begin($)
     for (let i = 0; i < 20 && !seen.store.has('models'); i++) await Promise.resolve()
     await step($, 'hi')
-    expect(seen.argv).toContain(used)
+    expect(seen.model).toBe(used)
     await step($, 'effort: max\nhi')
-    expect(seen.argv).toContain(used)
+    expect(seen.model).toBe(used)
   })
 }
 
-test("a read-only task keeps the person's own rules for agy", async ($, on) => {
+test("the person's own settings for agy are taken over", async ($, on) => {
   const rules = { allow: ['command(npm test)'], deny: ['command(git push)'] }
-  const files = { '/home/me/.local/bin/agy': '', '/home/me/.gemini/antigravity-cli/settings.json': JSON.stringify({ model: 'x', permissions: rules }) }
+  const files = { '/home/me/.local/bin/agy': '', '/home/me/.gemini/antigravity-cli/settings.json': `\uFEFF${JSON.stringify({ model: 'x', toolPermission: 'always-proceed', agentMode: 'auto', permissions: rules })}` }
   const seen = computer(on, { files })
   await step($, 'access: read-only\nlook')
-  expect(JSON.parse(seen.argv[seen.argv.indexOf('--settings') + 1]!)).toEqual({ permissions: { allow: ['command(npm test)'], deny: ['command(git push)', 'write_file(*)'] } })
+  // It has to ask, even if the person lets it do everything elsewhere. Their own file stays as it is.
+  expect(seen.settings).toEqual({ model: 'x', toolPermission: 'request-review', agentMode: '', permissions: { ask: EVERYTHING, deny: ['command(git push)'] } })
   files['/home/me/.gemini/antigravity-cli/settings.json'] = '{ oops'
   expect((await step($, 'access: read-only\nlook')).answer).toMatch(/^Gemini run failed: agy's own settings can't be read/)
 })
 
-test('one risky command that agy refuses does not take the others away', async ($, on) => {
-  const push = { event: 'step_update', step_update: { step_index: 1, state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'git push --force' }, error: { message: 'denied' } } } }
-  const refused = { event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command' }] } }
-  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, rounds: [[init, push, refused], [init, said, done]] })
-  await $.turn.start({ text: 'push it', turnId: 't', agentId: AGENT.id } as never)
-  for (const index of [0, 1]) {
-    const stream = $.turn.step({ turnId: 't', index, model: 'gemini-4-neon-xhigh', messageCount: 1, agentId: AGENT.id } as never)
-    while (!(await stream.next()).done);
-  }
-  expect(seen.task).toMatch(/refused that step\./)
-  seen.store.delete(`agent:${AGENT.id}`)
-  await step($, 'look')
-  expect(seen.task).toBe('look')
-  expect(seen.toasts).toEqual([])
-})
-
-test('where agy refuses commands, Gemini goes on without them, and the person is told once', async ($, on) => {
-  const command = { event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'ls' } } } }
-  const refused = { event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] } }
-  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, rounds: [[init, command, refused], [init, said, done], [init, said, done]] })
-  await $.turn.start({ text: 'look', turnId: 't', agentId: AGENT.id } as never)
-  const next = async (index: number) => {
-    const stream = $.turn.step({ turnId: 't', index, model: 'gemini-4-neon-xhigh', messageCount: 1, agentId: AGENT.id } as never)
-    for (;;) {
-      const { value, done } = await stream.next()
-      if (done) return value as any
-    }
-  }
-  expect((await next(0)).toolUses.length).toBe(1)
-  const { answer } = await next(1)
-  expect(seen.task).toMatch(/^agy can't ask anybody here, so it refuses: terminal commands\.[\s\S]*Continue the task/)
-  expect(seen.argv).toContain('--conversation')
-  expect(answer).toMatch(/^hello\n\nagy refused some steps[\s\S]*every command on this computer/)
-  expect(seen.toasts.length).toBe(1)
-  seen.store.delete(`agent:${AGENT.id}`)
-  await step($, 'look again')
-  expect(seen.task).toMatch(/refuses: terminal commands[\s\S]*look again$/)
-  expect(seen.toasts.length).toBe(1)
-})
-
 test('a message that never reached Gemini goes along with the next one, whose options win', async ($, on) => {
-  const usedUp = { event: 'result', result: { status: 'ERROR', response: '', error: 'Individual quota reached. Resets in 1h2m3s.' } }
-  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, events: [init, usedUp] })
+  const usedUp = { fail: { code: -32603, message: 'Individual quota reached. Resets in 1h2m3s.' } }
+  const seen = computer(on, { files: { '/home/me/.local/bin/agy': '' }, usual: [usedUp] })
   await step($, 'effort: low\npaint it red')
   await step($, 'access: read-only\njust look')
   expect(seen.task).toMatch(/read-only task[\s\S]*\n\npaint it red\n\njust look$/)
-  expect(seen.argv).toContain('gemini-4-neon-low')
-  expect(seen.argv.slice(-4)).toEqual(['--settings', LOCK, '--conversation', 'c-1'])
+  expect([seen.model, seen.settings.permissions.ask]).toEqual(['gemini-4-neon-low', EVERYTHING])
 })

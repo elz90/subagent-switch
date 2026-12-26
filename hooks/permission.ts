@@ -160,12 +160,13 @@ async function judgeCommand($: EngineInterface, run: Run, step: Step, command: s
   const { text, parts, isPlain } = isWindows ? asBash(command) : { text: command, parts: [], isPlain: true }
   const shells = isWindows ? (await $.tool.list()).map(({ name }) => name).filter(name => SHELL.test(name)) : ['Bash']
   const isNative = !isWindows || shells.includes('PowerShell')
+  const hasBash = shells.includes('Bash')
+  // Claude Code marks a command that only looks in Bash, but none in PowerShell. So what Claude
+  // would type in Bash decides about that, even where Claude doesn't have that shell.
+  const inPowerShell = isWindows && isNative ? [check($, 'PowerShell', { command })] : []
+  const inBash = check($, 'Bash', { command: text })
   // The first answer counts. The others only find what is banned or has to be asked about.
-  const [first, ...others] = [
-    ...(isWindows && isNative ? [['PowerShell', command]] : []),
-    ...(shells.includes('Bash') || !isNative ? [['Bash', text]] : []),
-    ...(isWindows && shells.includes('Bash') ? [['Bash', command]] : []),
-  ].map(([tool = '', line]) => check($, tool, { command: line }))
+  const [first, ...others] = [...inPowerShell, ...(hasBash || !isNative ? [inBash] : []), ...(isWindows && hasBash ? [check($, 'Bash', { command })] : [])]
   const said = await first!
   const all = [said, ...(await Promise.all(others))]
   const rules = (await rulesNow($))?.rules.filter(({ behavior }) => behavior !== 'allow') ?? []
@@ -174,14 +175,17 @@ async function judgeCommand($: EngineInterface, run: Run, step: Step, command: s
   const banned = all.find(({ decision }) => decision === 'deny') ?? theirs.filter(({ behavior }) => behavior === 'deny').map(({ rule }) => ({ reason: `Your rule ${rule} bans it.` }))[0]
   if (banned) return { decision: 'deny', reason: banned.reason }
 
-  const isLook = said.isLook && (isNative || isPlain)
+  const translated = await inBash
+  const isLook = translated.isLook && isPlain
   if (mayOnlyRead && !isLook) return { decision: 'deny', reason: ONLY_LOOKS }
   const rule = all.find(({ decision, rule }) => decision === 'ask' && rule)?.rule ?? theirs[0]?.rule
   if (rule) return byRule(rule)
   // Claude Code's sandbox makes commands harmless enough to run unasked. Gemini's don't run in it.
   const isBoxed = said.decision === 'allow' && !said.rule && Boolean((await setting<{ enabled: boolean }>($, 'sandbox')).enabled)
   if (isBoxed && !isLook) return { decision: 'ask' }
-  if (said.decision === 'allow' && !isBoxed && (isNative || isPlain || mode === 'bypassPermissions')) return { decision: 'allow' }
+  // Where Claude has both shells, it could take that look in the other one, too.
+  const isFree = said.decision === 'allow' ? isNative || isPlain || mode === 'bypassPermissions' : isLook && translated.decision === 'allow'
+  if (isFree && !isBoxed) return { decision: 'allow' }
 
   const { isByRule, detail } = run.asks.get(step.toolCallId) ?? {}
   if (mode === 'auto' && run.isAutomatic && !isByRule) return { decision: 'deny', reason: RISKY }
@@ -306,13 +310,13 @@ async function landing($: EngineInterface, path: string) {
 
 const isWhole = (path: string) => /^(?:[A-Za-z]:|[\\/~])/.test(path)
 
-/** A path as seen from a folder that it's in. Undefined where it isn't, or is spelled to deceive. */
+/** A path as seen from a folder that it's in, or empty for the folder itself. Undefined where it isn't, or is spelled to deceive. */
 function within(path: string, folder: string, isWindows: boolean) {
   const [file = '', base = ''] = [path, folder].map(each => (isWindows ? slashes(each).toLowerCase() : each).replace(/\/+$/, ''))
-  const inside = file.startsWith(`${base}/`) ? file.slice(base.length + 1) : undefined
+  const inside = file === base ? '' : file.startsWith(`${base}/`) ? file.slice(base.length + 1) : undefined
   // Windows also knows `.git` as `GIT~1`, `.git.` and `.git::$INDEX_ALLOCATION`.
   const isOdd = (name: string) => /^\.{0,2}$/.test(name) || (isWindows && /~\d|:|[. ]$/.test(name))
-  return inside?.split('/').some(isOdd) ? undefined : inside
+  return inside && inside.split('/').some(isOdd) ? undefined : inside
 }
 
 /** What the person's rules say about a tool of agy's MCP servers, named as Claude would know it. */

@@ -395,6 +395,21 @@ test("where Google turns a task away before anything happened, it's tried again,
   expect([seen.starts, seen.tasks]).toEqual([3, ['hi', 'hi', 'hi']])
 })
 
+const RAN_OUT = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m37s.\n'
+for (const [what, said, isDone] of [
+  ['in the middle of a job is no success', RAN_OUT, false], ['in the middle of a report is none either', `I have found two bugs so far.${RAN_OUT}`, false],
+  ['is only a word in a finished report', 'I fixed the message "Individual quota reached. Resets in 2h5m37s." in limits.ts. All tests pass.', true],
+] as const) {
+  test(`a limit that runs out ${what}`, async ($, on) => {
+    const set: any[] = []
+    session(on, { usual: [say(said)], onSet: (e: any) => set.push(e) })
+    const { answer } = await step($, 'hi')
+    expect(answer.trim().startsWith(said.trim().slice(0, 20))).toBe(true)
+    expect([/did not finish: its limit ran out/.test(answer), / · (\w+) · conversation c-1\]$/.exec(answer)?.[1]]).toEqual(isDone ? [false, 'SUCCESS'] : [true, 'UNFINISHED'])
+    expect(set.find(e => e.key === 'limit')?.value).toBe(isDone ? undefined : 1000 + (2 * 3600 + 5 * 60 + 37) * 1000)
+  })
+}
+
 test("Google's limit message is passed on, and the switch remembers when it resets", async ($, on) => {
   const set: any[] = []
   const seen = session(on, { usual: [say('half'), { fail: { code: -32603, message: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h32m5s.' } }], onSet: (e: any) => set.push(e) })

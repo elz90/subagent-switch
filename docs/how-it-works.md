@@ -49,7 +49,7 @@ In auto mode, Claude Code's own check judges only what Claude does. So there `ag
 
 The Gemini agents are registered under Gemini's model names, which Claude's service doesn't know. So if the mod fails to answer a step, the step fails, and you see an error. It can't end up on Claude and use your limit without you noticing.
 
-If Google turns a task away before Gemini has done anything, the mod tries up to three times in all. If your Gemini limit is used up, it doesn't, and tells Claude when the limit resets.
+If Google turns a task away before Gemini has done anything, the mod tries up to three times in all. If your Gemini limit is used up, it doesn't, and tells Claude when the limit resets. If the limit runs out in the middle of a job, the last line of the report says `UNFINISHED` instead of `SUCCESS`, and Claude hears that the job isn't done.
 
 ## What is stored
 

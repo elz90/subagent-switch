@@ -144,6 +144,11 @@ const tests = {
     const { results } = await chat(pc, [ON, [[agent('QUOTA')]]])
     check(results.some(text => /quota reached[\s\S]*Resets in 2h5m/.test(text)) && agyRuns(pc).length === 1, 'not reported', results, agyRuns(pc).length)
   },
+  async 'a limit that runs out in the middle of a job is no success'() {
+    const pc = computer('runs-out')
+    const { results } = await chat(pc, [ON, [[agent('STEPS=2 RUNS_OUT')]]])
+    check(results.some(text => /quota reached[\s\S]*did not finish: its limit ran out[\s\S]* · UNFINISHED · conversation/.test(text)), 'it was called one', results)
+  },
   async "Claude Code's rules decide what Gemini may do"() {
     const pc = computer('rules-apply')
     settings(pc, { permissions: { allow: ['Bash(npm test:*)'], deny: ['Bash(git push:*)'] } })
@@ -204,22 +209,47 @@ const tests = {
   async 'on Windows, a command is judged by what PowerShell makes of it'() {
     if (!isWindows) return
     const pc = computer('powershell')
-    const look = computer('powershell-look')
     settings(pc, { permissions: { allow: ['Bash(npm test:*)'], deny: ['Read(./.env)', 'Bash(git push:*)'] } })
     writeFileSync(join(pc.work, '.env'), 'KEY=1')
     const free = ['Get-ChildItem | Select-Object -First 3', 'npm.cmd test 2>$null', "Get-Content 'a b.txt'"]
     const banned = ['Get-Content .env', 'Get-Content -Path:.env', "cd src; gc ..\\.e'nv'", 'if ($true) { git push }']
     const open = ['echo "a\\"; Remove-Item x; echo \\"b"', 'Get-ChildItem Env:', 'Get-Content C:\\Windows\\win.ini', 'npm test; $x = 1']
-    const fine = ["cd src; Get-Content 'a b.txt'", "Select-String -Pattern 'a|b' *.md", 'git log --oneline | Select-Object -First 2']
-    const no = ["rg '--pre' 'evil.bat' x", `Get-Content "'$(calc)'"`, "Get-ChildItem # '\nRemove-Item x # '", 'Set-Content a.txt x', 'Get-ChildItem | Remove-Item']
-    const all = lines => lines.map(line => `RUN=<<${line}>>`).join(' ')
-    const [first, second] = await Promise.all([
-      chat(pc, [ON, [[agent(all([...free, ...banned, ...open]))]]], { person: () => false }),
-      chat(look, [ON, [[agent(all([...fine, ...no]), { subagent_type: 'Explore' })]]]),
-    ])
-    check(commands(pc).join('\n') === free.join('\n') && first.asked.join('\n') === open.map(line => `run_command: ${line}`).join('\n'), 'the wrong commands', commands(pc), first.asked)
-    check(commands(look).join('\n') === fine.join('\n') && !second.asked.length, 'the wrong looks', commands(look), second.asked)
+    const { asked } = await chat(pc, [ON, [[agent([...free, ...banned, ...open].map(line => `RUN=<<${line}>>`).join(' '))]]], { person: () => false })
+    check(commands(pc).join('\n') === free.join('\n') && asked.join('\n') === open.map(line => `run_command: ${line}`).join('\n'), 'the wrong commands', commands(pc), asked)
   },
+  // The desktop app gives Claude both shells of Windows', and without Git there's only PowerShell.
+  ...Object.fromEntries([['Bash', 'default'], ['both', 'default'], ['both', 'bypassPermissions'], ['both', 'plan'], ['both', 'auto'], ['PowerShell', 'default'], ['PowerShell', 'bypassPermissions']].map(([shells, mode]) => [
+    `on Windows with ${shells === 'both' ? 'both shells' : `only ${shells}`}, a task that may only look can do that, and nothing else (${mode})`,
+    async () => {
+      if (!isWindows) return
+      const pc = computer(`look-${shells}-${mode}`)
+      pc.env.CLAUDE_CODE_USE_POWERSHELL_TOOL = shells === 'Bash' ? '0' : '1'
+      settings(pc, { permissions: { deny: shells === 'PowerShell' ? ['Bash'] : [] }, skipDangerousModePermissionPrompt: true })
+      // Claude Code itself asks about these in PowerShell, and here nobody answers.
+      const unclear = ["cd src; Get-Content 'a b.txt'", "Select-String -Pattern 'a|b' *.md", "ls | Where-Object { $_.Length -gt 5 } | Sort-Object Length | Measure-Object"]
+      const fine = [
+        `Get-ChildItem -Path ${pc.work} -Recurse -File | Select-Object -ExpandProperty FullName`, `Get-ChildItem -Recurse -File ${pc.work} | Select-Object -ExpandProperty FullName`,
+        `Get-ChildItem -Path ${pc.work} -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize`, 'git log --oneline | Select-Object -First 2',
+        ...(shells === 'PowerShell' && mode === 'default' ? [] : unclear),
+      ]
+      const no = [
+        "rg '--pre' 'evil.bat' x", `Get-Content "'$(calc)'"`, "Get-ChildItem # '\nRemove-Item x # '", 'Set-Content a.txt x', 'Get-ChildItem | Remove-Item', 'Get-ChildItem > a.txt',
+        'ls | ForEach-Object { Remove-Item $_ }', 'ls | Where-Object { Remove-Item $_ }', `python -c "open('a','w')"`, 'sort.exe /O a.txt b.txt', 'expand a.cab b.txt',
+      ]
+      const all = lines => lines.map(line => `RUN=<<${line}>>`).join(' ')
+      // After some refusals a job ends, so the forbidden ones are spread over several. And in some modes, Claude Code starts no agent without an account.
+      const isPlayed = mode === 'default' || mode === 'bypassPermissions'
+      const jobs = isPlayed ? [fine, no.slice(0, 4), no.slice(4, 8), no.slice(8)] : [[...fine, ...no.slice(3, 6)]]
+      const turn = isPlayed ? jobs.map(lines => agent(all(lines), { subagent_type: 'Explore' })) : [{ spawn: { subagentType: NEON, description: 'test', prompt: `access: read-only\n${all(jobs[0])}` } }, { sleep: 14 }]
+      const { asked, events, results } = await chat(pc, [ON, [turn]], { mode, ...(!isPlayed && { person: () => false, isApp: true }) })
+      const has = events.find(event => event.subtype === 'init').tools.filter(name => /^(?:Bash|PowerShell)$/.test(name)).join()
+      check(has === { Bash: 'Bash', both: 'Bash,PowerShell', PowerShell: 'PowerShell' }[shells], 'Claude has other shells', has)
+      check(commands(pc).join('\n') === fine.join('\n') && !asked.length, 'the wrong looks', commands(pc), asked)
+      const said = results.join(' ').replace(/\s+/g, ' ')
+      const passed = isPlayed ? no.filter(line => !said.includes(`${line.replace(/\s+/g, ' ')} (This task may only look`)) : []
+      check(!passed.length, 'not refused because the task may only look', passed)
+    },
+  ])),
   async "the rules for a workflow's name count"() {
     const start = async (name, person) => {
       const pc = computer(`named-${name}`)

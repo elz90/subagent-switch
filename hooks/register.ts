@@ -62,7 +62,10 @@ const NOT_ALLOWED = (reason: string, hasDropped = false) =>
   `Claude Code refused that step: ${reason} Don't try to get around that. ${hasDropped ? "The steps you asked for together with it weren't done either, so ask for those again. " : ''}` +
   "Go on with the rest of the task, and say in your report what you couldn't do."
 const NEEDS_PERSON = "It needs the user's permission."
-const LIMIT = /quota reached[\s\S]{0,300}resets in/i
+// When the limit runs out in the middle of a job, that is all agy lets Gemini say, and it calls the job a success.
+const RAN_OUT = /(?:^|\n)\W*(?:\w+ )?quota reached\.[^\n]*\bresets in (?:\d+[dhms] ?)+\W*$/i
+const UNFINISHED =
+  "Gemini did not finish: its limit ran out in the middle of the job. Whatever it has done or said so far is incomplete, so don't take the job as done. When the limit has reset, a message to this agent makes it go on where it stopped."
 
 // How many messages the last request of the main conversation carried.
 let mainMessages = 0
@@ -464,16 +467,17 @@ export const register: Register = on => {
             run = await begin($, agentId, kind, text, next.signal, attempt + 1)
             continue
           }
-          if (run.no && status !== 'ERROR' && run.refused.length <= MAX_EXPLAINED) {
+          const limit = status === 'SUCCESS' ? RAN_OUT.exec(answer)?.[0] : undefined
+          if (run.no && status !== 'ERROR' && !limit && run.refused.length <= MAX_EXPLAINED) {
             // The job ended with the refusal.
             await explainNo($, run)
             continue
           }
           if (status === 'SUCCESS') await keepTask($, agentId, undefined)
-          const problem = status === 'SUCCESS' ? (answer.trim() ? '' : 'Gemini finished without a word.') : `\n\nGemini did not finish: ${status}. ${error ?? run.stderr.trim()}`
+          const problem = limit ? `\n\n${UNFINISHED}` : status === 'SUCCESS' ? (answer.trim() ? '' : 'Gemini finished without a word.') : `\n\nGemini did not finish: ${status}. ${error ?? run.stderr.trim()}`
           release($, agentId, run)
-          await noteLimit($, status === 'SUCCESS' ? (LIMIT.exec(answer)?.[0] ? answer : '') : problem).catch(() => undefined)
-          return yield* finish(`${problem}${refusals(run)}\n\n${closing(run, status)}`, takeUsage(run))
+          await noteLimit($, limit ?? (status === 'SUCCESS' ? '' : problem)).catch(() => undefined)
+          return yield* finish(`${problem}${refusals(run)}\n\n${closing(run, limit ? 'UNFINISHED' : status)}`, takeUsage(run))
         }
       }
     } catch (error) {

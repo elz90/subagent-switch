@@ -133,7 +133,7 @@ If your computer or your Google account doesn't have this mode, you're asked abo
 
 ### Tasks that only look
 
-In read-only tasks and in Claude Code's plan mode, Gemini's tools for changing files are locked, and only commands that look are allowed, such as `ls`, `grep` or `git log`. Claude Code judges that, as it does for Claude. This applies whatever you choose above.
+In read-only tasks and in Claude Code's plan mode, Gemini's tools for changing files are locked, and only commands that look are allowed, such as `ls`, `grep` or `git log`. Claude Code judges that, as it does for Claude. On Windows, it judges what Claude would type in Git Bash for the same thing. If that isn't certain, as with a variable or code in braces, the command is refused. Simple filters such as `Where-Object { $_.Length -gt 1mb }` are fine. This applies whatever you choose above.
 
 ## `agy`: where the program is
 

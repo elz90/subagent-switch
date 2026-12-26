@@ -187,6 +187,7 @@ async function work(task) {
     reply = existsSync(file) ? '{"legs": 6}' : '{"legs": "six"}'
     writeFileSync(file, '')
   }
+  if (has('RUNS_OUT')) reply = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m37s.\n'
   if (steered.length) reply += `, and I heard: ${steered.splice(0).join(' / ')}`
   say(reply)
   update({ sessionUpdate: 'usage_update', used: 1000, size: 1_048_576, _meta: { antigravity: { turnUsage: { inputTokens: 1000, outputTokens: 10, cachedReadTokens: 0, totalTokens: 1010 } } } })

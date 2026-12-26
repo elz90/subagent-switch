@@ -7,7 +7,8 @@ const TWINS = new Map(
   Object.entries({
     cat: 'cat Get-Content gc type Format-Table ft Format-List fl Format-Wide fw Out-String Out-Null',
     cd: 'cd Set-Location sl chdir Push-Location pushd',
-    cp: 'cp Copy-Item cpi copy',
+    // On Windows, `expand` unpacks files. In Bash, a program of that name only prints.
+    cp: 'cp Copy-Item cpi copy expand',
     curl: 'curl wget Invoke-WebRequest iwr Invoke-RestMethod irm',
     date: 'Get-Date',
     echo: 'echo Write-Output write Write-Host',
@@ -41,13 +42,22 @@ const COMMENT = /#[^\n]*|<#[\s\S]*?(?:#>|$)/y
 const DOUBLE = /["\u201c-\u201e]/
 // These look like files, but aren't: `Env:PATH`, or the registry.
 const OTHER_DRIVE = /^(?:env|variable|function|alias|cert|wsman|registry|hk\w+):/i
+// A filter only compares, as long as there's nothing else in its braces than values of the things
+// it goes through and plain ones: `Where-Object { $_.Length -gt 5kb -and $_.Name -like '*.ts' }`.
+const FILTERS = /^(?:where(?:-object)?|\?)(?: -filterscript)?$/i
+const FIELD = String.raw`\$_(?:\.[a-z]\w*)*`
+const VALUE = String.raw`(?:-?\d+(?:\.\d+)?(?:[kmgtp]b)?|'[^'\u2018-\u201b\n]*'|"[^"$\x60\u201c-\u201e\n]*"|\$(?:true|false|null))`
+const COMPARISON = String.raw`(?:${FIELD}\s+-[ci]?(?:eq|ne|[gl][te]|(?:not)?(?:like|match|contains|in))\s+${VALUE}(?:\s*,\s*${VALUE})*|(?:-not\s+|!\s*)?${FIELD})`
+const COMPARISONS = new RegExp(String.raw`\{\s*${COMPARISON}(?:\s+-(?:and|or)\s+${COMPARISON})*\s*\}`, 'iy')
 const RESERVED = /^(?:if|then|elif|else|fi|for|in|while|until|do|done|case|esac|select|function|time|coproc|!|\[\[|\]\])$/
 
 const quote = (word: string) => (/^(?:[\w@%+=:,./~*?[\]!-]+|>>?)$/.test(word) && !RESERVED.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)
 
 /** One command as Claude would type it, from its words. */
 function translate([first = '', ...words]: string[]) {
-  const name = first.replace(/\.(?:exe|cmd|bat)$/i, '')
+  // `sort` is PowerShell's own, but `sort.exe` is a program of Windows' that can write a file.
+  const isWriter = /^sort\.exe$/i.test(first) && words.some(word => /^[/-]o/i.test(word))
+  const name = isWriter ? 'tee' : first.replace(/\.(?:exe|cmd|bat)$/i, '')
   const line = (all: string[]) => all.map(word => quote(word.replaceAll('\\', '/'))).join(' ')
   if (!TWINS.has(name.toLowerCase())) return line([name, ...words])
   // `-Path:a.txt` names a file as well. PowerShell's other options mean nothing in Bash.
@@ -75,10 +85,13 @@ export function asBash(command: string): { parts: string[]; text: string; isPlai
     word = undefined
   }
   for (let at = 0, token = ''; at < line.length; at += token.length) {
-    COMMENT.lastIndex = TOKEN.lastIndex = at
+    COMMENT.lastIndex = TOKEN.lastIndex = COMPARISONS.lastIndex = at
     const comment = word === undefined && COMMENT.exec(line)?.[0]
-    token = comment || TOKEN.exec(line)![0]
-    if (comment) continue
+    const isFilter = line.charAt(at) === '{' && FILTERS.test([...parts.at(-1)!.words, word ?? ''].join(' ').trim())
+    const comparisons = isFilter && COMPARISONS.exec(line)?.[0]
+    token = comment || comparisons || TOKEN.exec(line)![0]
+    if (comparisons) endWord()
+    if (comment || comparisons) continue
     const first = token.charAt(0)
     if (/[;|&(){}\n]/.test(first)) {
       endWord()

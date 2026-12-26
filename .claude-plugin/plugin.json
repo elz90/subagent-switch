@@ -1,7 +1,7 @@
 {
   "name": "subagent-switch",
   "displayName": "Subagent Switch",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "One click switches Claude Code's subagents between Claude and Gemini. Gemini runs through Google's own Antigravity CLI, on your own Google plan. No API key.",
   "author": {
     "name": "elz90",

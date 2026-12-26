@@ -10,10 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Linux, Windows, macOS](https://img.shields.io/badge/works%20on-Linux%20%7C%20Windows%20%7C%20macOS-555.svg)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/switch-dark.svg">
-  <img src="docs/images/switch-light.svg" width="860" alt="A click on the button under the message box changes it from “Subagents: Claude” to “Subagents: Gemini”, and the subagents change with it.">
-</picture>
+<img src="docs/images/demo.webp" width="860" alt="A click on the button under the message box switches Claude Code's subagents to Gemini. Three Gemini subagents fix the bugs in three folders, Claude checks their work and runs the tests, and another click switches back.">
 
 </div>
 <br>
@@ -102,6 +99,24 @@ Then just work as usual. Claude knows when a job is worth a Gemini agent, and yo
 
   <img src="docs/images/limit.png" width="560" alt="Above the message box: “Gemini's limit is used up until 16:36”, with the button “Use Claude's subagents”">
 
+## What it saves
+
+A small test: three jobs, each done from scratch several times. The dollars aren't a bill. They're what Claude's part would cost at Anthropic's list prices, and show how much of your Claude limit a job uses.
+
+| Job | Claude alone | With Claude's subagents | With Gemini's subagents |
+| --- | --- | --- | --- |
+| Find 12 real quotes on the web | $0.85, 1 to 3 min | $2.05, 3 min | $0.82, 11 min |
+| Fix 15 bugs in Django | $0.65, 1 to 3 min | $2.94, 3 to 16 min | $0.49, 20 min |
+| Make 30 files translatable | $0.97, 3 min | $1.88, 3 min | $0.75, 6 min |
+
+A script checked every result, and all of them were right.
+
+- **Compared with Claude's own subagents**, Gemini's took 60 to 83% off Claude's usage. The prompts were the same.
+- **Compared with Claude working alone**, they took only 3 to 25% off, and the job took 2 to 10 times as long. For jobs of this size, you don't need subagents.
+- **Gemini's limit gets used up too:** one such job takes about 10 to 25% of the 5-hour limit of Google AI Pro.
+
+<sub>Measured on 26 December 2026 on Linux, with three subagents for each job, Opus 5.6 at medium effort and Gemini Neon at extra high effort. The table shows the middle value: three runs of Claude alone, two with Claude's subagents, and one or two with Gemini's.</sub>
+
 ## The Gemini agents
 
 | Agent | Model | Claude uses it for |
@@ -165,7 +180,7 @@ If you've bought AI credits from Google and allowed `agy` to use them after your
 <details>
 <summary><b>Does it save Claude usage?</b></summary>
 
-What the agents do runs on your Google plan and uses none of your Claude limit. Claude still writes the tasks, reads web pages and checks the results, and that part does.
+Yes, when Claude would use its own subagents otherwise: in [a small test](#what-it-saves), its usage went down by 60 to 83%. What Gemini's agents do runs on your Google plan. Claude still writes the tasks, reads web pages and checks the results, and that part uses your Claude limit.
 </details>
 
 <details>

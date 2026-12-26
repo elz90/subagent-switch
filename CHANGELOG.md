@@ -4,6 +4,7 @@
 
 - On Windows, Gemini can look around again in tasks that may only look, as in plan mode. In the desktop app, every command was refused there, even `Get-ChildItem`, so Gemini had to guess the names of files.
 - If your Gemini limit runs out in the middle of a job, the report says that the job isn't finished. Before, it ended with `SUCCESS`, and Claude or a workflow could take half a job for a whole one.
+- Claude no longer gives web research to Gemini as a job that may only look. Gemini can't open any pages then, and in a test it made up addresses.
 - In the desktop app on Windows, you're asked less often about steps that only look, such as a search with `Select-String`
 - On Windows, `expand` and `sort.exe /O` no longer count as commands that only look. They can write files.
 

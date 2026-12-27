@@ -30,7 +30,7 @@ None of them need an account or cost anything. The last one runs the real Claude
 
 - **Claude mode has to stay exactly as Anthropic ships it.**
 - **Gemini must never turn into Claude unnoticed.** Every way for an agent to start or go on needs a test for that.
-- **The rules for Claude cost everybody tokens in every chat.** Keep them short.
+- **Claude gets no instructions from this mod,** only the descriptions of the agents. They cost everybody tokens in every chat, so keep them short.
 - Explain things in plain words. Many users aren't programmers.
 
 ### Release a new version

@@ -98,10 +98,6 @@ export async function startSwitch($: EngineInterface) {
   if ((await $.session.surfaces()).length) await watch($)
 }
 
-async function geminiNews($: EngineInterface) {
-  return `${TO_GEMINI}\n\n${await readRules($)}`
-}
-
 /** Who Claude thinks the subagents are, by the last note about it in the conversation. */
 async function toldMode($: EngineInterface): Promise<Mode> {
   const notes = await $.session.messages({ name: 'subagent-switch.mode' })
@@ -114,15 +110,18 @@ async function toldMode($: EngineInterface): Promise<Mode> {
 }
 
 /**
- * Tells Claude who the subagents are, unless the conversation says so already. Looking
- * there brings the note back after a compaction or a rewind dropped it. It is added at
- * the end: what was already sent stays as it is, so a switch in a long chat costs
- * neither Claude's cache nor its earlier thinking.
+ * Passes on the person's own rules for using Gemini, unless the conversation has them already.
+ * Without any, Claude is told nothing: it sees which agents there are, and knows by itself
+ * when to use them. Looking in the conversation brings the note back after a compaction or a
+ * rewind dropped it. It is added at the end: what was already sent stays as it is, so a switch
+ * in a long chat costs neither Claude's cache nor its earlier thinking.
  */
 export async function tellClaude($: EngineInterface) {
   const mode = await modeOf($)
   if ((await toldMode($)) === mode) return
-  const text = mode === 'claude' ? TO_CLAUDE : await geminiNews($)
+  const rules = mode === 'gemini' ? await readRules($) : ''
+  if (mode === 'gemini' && !rules) return
+  const text = mode === 'claude' ? TO_CLAUDE : `${TO_GEMINI}\n\n${rules}`
   await $.session.append({ message: { type: 'user', name: 'subagent-switch.mode', content: [{ type: 'text', text }], data: { mode } } })
 }
 

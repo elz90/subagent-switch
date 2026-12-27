@@ -24,7 +24,7 @@ Your settings are one small file, `config.json`. Create the folder and the file 
 
 If you've set `CLAUDE_CONFIG_DIR`, use that folder instead of `.claude`.
 
-New chats use the changed file. For chats that are already open, restart Claude Code. (Your own [rules](#rulesmd-when-claude-uses-gemini) apply only to new chats.) If the file has a mistake, the default settings apply, and the mod says what's wrong when a chat starts and in `/subagents`.
+New chats use the changed file. For chats that are already open, restart Claude Code. (Your own [rules](#rulesmd-have-claude-hand-over-more) apply only to new chats.) If the file has a mistake, the default settings apply, and the mod says what's wrong when a chat starts and in `/subagents`.
 
 These are the default settings. Copy them and change what you like:
 
@@ -145,13 +145,12 @@ The mod finds `agy` where Google's installer, WinGet or Homebrew put it, and on 
 
 Write the whole path, without `~` or `%LOCALAPPDATA%`. On Windows, use `/`, or `\\` instead of `\`.
 
-## `rules.md`: when Claude uses Gemini
+## `rules.md`: have Claude hand over more
 
-While the switch is on Gemini, Claude gets [these rules](../rules.md) once per chat. They say which jobs to hand over, what a good task contains, and to check the results. If you want other rules, put your own next to `config.json`, in a file named `rules.md`. It replaces the built-in one. Where you write `{default}`, Claude sees the name of your default agent.
-
-For example, if Gemini should only do web research:
+Claude decides by itself when to use subagents, as it does without this mod. Often it does a job itself, because that's quicker. If you'd rather save Claude usage, say so in a file named `rules.md`, next to `config.json`. Claude gets it once per chat, as long as the switch is on Gemini. Where you write `{default}`, it sees the name of your default agent. For example:
 
 ```md
-Do all work on files yourself. Hand only broad web research to `{default}`.
-Check facts that matter at their source, and tell the user which model did the research.
+I want to save Claude usage. Hand broad web research, changes in many files and long debugging to `{default}` without being asked.
 ```
+
+One or two sentences are enough. Today's models work best with few instructions.

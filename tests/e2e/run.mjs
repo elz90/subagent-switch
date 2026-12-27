@@ -99,6 +99,7 @@ const settings = (pc, content) => writeFileSync(join(pc.cfg, 'settings.json'), J
 const files = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => (entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]))
 const attachments = (pc, type) => files(join(pc.cfg, 'projects')).filter(file => file.endsWith('.jsonl') && !file.includes('subagents')).flatMap(file => readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line).attachment)).filter(found => found?.type === type)
 // Claude Code files a note twice: while it waits, without content, and when it is sent.
+const ownRules = pc => writeFileSync(join(pc.cfg, 'subagent-switch', 'rules.md'), 'Hand over more.')
 const notesToClaude = pc => attachments(pc, 'plugin_note').filter(note => note.content.length).map(note => JSON.stringify(note))
 function isAlive(pid) {
   try { process.kill(pid, 0) } catch { return false }
@@ -373,11 +374,16 @@ const tests = {
     const lists = attachments(pc, 'agent_listing_delta')
     check(lists.at(-2)?.addedTypes.includes(NEON) && lists.at(-2).removedTypes.includes('Explore'), 'Gemini was not offered', lists)
     check(lists.at(-1)?.addedTypes.includes('Explore') && lists.at(-1).removedTypes.includes(NEON), 'Claude was not offered again', lists)
-    const told = notesToClaude(pc)
-    check(told.length === 2 && /set subagents to Gemini[\s\S]*Hand it to Gemini/.test(told[0]) && /from Gemini to Claude/.test(told[1]), 'Claude was not told', told.map(text => text.slice(0, 200)))
+    check(notesToClaude(pc).length === 0, 'Claude got instructions as well', notesToClaude(pc))
   },
-  async 'Claude gets the rules once per chat, a restart included, and again in an empty one'() {
+  async 'Claude gets no instructions, and uses the agents all the same'() {
+    const pc = computer('no-rules')
+    const { results } = await chat(pc, [ON, [[agent('STEPS=1')]], '/subagents claude', 'go on'])
+    check(notesToClaude(pc).length === 0 && results.some(text => /Done after 1 steps/.test(text)), 'it was told something, or no agent ran', notesToClaude(pc), results)
+  },
+  async "Claude gets the person's own rules once per chat, a restart included, and again in an empty one"() {
     const pc = computer('rules')
+    ownRules(pc)
     const { session } = await chat(pc, [ON, [[], [], []], 'go on'])
     check(notesToClaude(pc).length === 1, 'not once in a chat', notesToClaude(pc).length)
     await chat(pc, [[[], []], 'go on'], { args: ['--resume', session] })
@@ -385,8 +391,9 @@ const tests = {
     await chat(pc, ['/clear', [[]]], { args: ['--resume', session] })
     check(notesToClaude(pc).length === 2, 'not after /clear', notesToClaude(pc).length)
   },
-  async 'Claude gets the rules with a slash command as well'() {
+  async "Claude gets the person's own rules with a slash command as well"() {
     const pc = computer('command')
+    ownRules(pc)
     mkdirSync(join(pc.work, '.claude/commands'), { recursive: true })
     writeFileSync(join(pc.work, '.claude/commands/hello.md'), 'Say hello.')
     await chat(pc, [[[], [], []], ON, '/hello', 'go on'])

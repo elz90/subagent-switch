@@ -9,13 +9,13 @@ const BAND = { plugin: 'subagent-switch', component: 'AbovePrompt', requestId: '
 const SPAWN = { tool_use_id: 't', prompt: 'p', description: 'd', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude', background: true, fork: false }
 
 /** Stands for Claude Code: a store, the person's settings, an installed agy and what they see. */
-function world(on: any, { mode = undefined as string | undefined, limit = 0, deny = [] as string[], hasAgy = true, isSignedIn = true, isBroken = false, ownRules = undefined as string | undefined, usage = undefined as object | undefined } = {}) {
+function world(on: any, { mode = undefined as string | undefined, limit = 0, deny = [] as string[], hasAgy = true, isSignedIn = true, isBroken = false, ownRules = 'THE RULES for {default}' as string | null, usage = undefined as object | undefined } = {}) {
   const store = new Map<string, unknown>([['limit', limit], ...(mode ? [['mode', mode] as const] : [])])
   const seen = { store, toasts: [] as string[], notes: [] as any[], isCompacted: false }
   on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: any) => (store.set(e.key, e.value), { value: undefined }))
   on('env.get', (_: unknown, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
-  on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path).endsWith('/agy') ? hasAgy : plain(e.path).endsWith('/rules.md') && ownRules !== undefined }))
+  on('fs.exists', (_: unknown, e: any) => ({ value: plain(e.path).endsWith('/agy') ? hasAgy : plain(e.path).endsWith('/rules.md') && ownRules !== null }))
   on('fs.read', (_: unknown, e: any) => ({ value: plain(e.path).startsWith('/home/me/') ? ownRules : 'THE RULES for {default}' }))
   on('process.run', (_: unknown, e: any) => {
     if (isBroken) throw new Error('spawn EACCES')
@@ -286,7 +286,17 @@ test('a compaction in the middle of a turn is noticed', async ($, on) => {
   expect(seen.notes.length).toBe(2)
 })
 
-test("the person's own rules replace the built-in ones", async ($, on) => {
+test("Claude is told nothing about using Gemini, unless the person has rules of their own", async ($, on) => {
+  const seen = world(on, { ownRules: null })
+  keepNotes(on, seen)
+  for (const mode of ['gemini', 'claude', 'gemini']) {
+    await command($, mode)
+    await say($)
+  }
+  expect(seen.notes).toEqual([])
+})
+
+test("the person's own rules are passed on", async ($, on) => {
   const seen = world(on, { mode: 'gemini', ownRules: 'Always ask {default}.' })
   keepNotes(on, seen)
   await say($)

@@ -20,7 +20,7 @@ The mod steps aside. Subagents and workflows are Claude Code's own. All that Cla
 
 ## With the switch on Gemini
 
-1. **Claude gets a short set of rules** with your next message: which jobs to hand over, what a good task contains, and to check the results. That happens once per chat, and again after Claude Code has compacted a long one. The rules are in [rules.md](../rules.md), and you can [write your own](configuration.md#rulesmd-when-claude-uses-gemini).
+1. **Claude sees other agents to choose from:** the Gemini ones, with a short description of what they can do. It gets no further instructions, because it knows by itself when to use subagents. If you'd like it to hand over more, you can [tell it so](configuration.md#rulesmd-have-claude-hand-over-more).
 2. **Whatever agent is asked for becomes a Gemini one.** Claude's Explore and Plan agents may only read, so their stand-ins may too. Your own agents and those of your plugins take the instructions from their files along, with their effort, and only read if they have no tools for writing. Agents that need your connected tools (MCP) aren't offered to Claude meanwhile, because Gemini doesn't have those. Workflows are changed in the same way before they start.
 3. **The mod starts `agy`** in the agent's folder and gives it the task, together with your `CLAUDE.md` rules, which `agy` wouldn't read by itself. They talk through the [Agent Client Protocol](https://antigravity.google/docs/cli/acp), which `agy` has for editors. `agy` does all the work on its own, with its own tools.
 4. **`agy` asks before each step**, and [Claude Code's rules answer](#who-decides-what-gemini-may-do).
@@ -69,7 +69,6 @@ Gemini's conversations are stored by `agy`, like the ones you have with it yours
 | [hooks/config.ts](../hooks/config.ts) | Settings, finding `agy`, and your plan's models |
 | [hooks/roles.ts](../hooks/roles.ts) | Reads your own agents' files |
 | [hooks/workflow.ts](../hooks/workflow.ts) | Prepares workflow scripts for Gemini |
-| [rules.md](../rules.md) | The rules for Claude |
 | [skills/gemini-subagents](../skills/gemini-subagents/SKILL.md) | Shows Claude how to change your settings |
 | [tests](../tests) | [How to run them](../CONTRIBUTING.md#tests) |
 

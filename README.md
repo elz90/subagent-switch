@@ -87,7 +87,7 @@ You need Claude Code 2.1.336 or newer, which came out on 30 November 2026. It no
 
 `/subagents gemini` and `/subagents claude` do the same everywhere.
 
-Then just work as usual. Claude knows when a job is worth a Gemini agent, and you can ask for one too: *"Have three subagents look for bugs, one in each folder."*
+Then just work as usual. Claude decides by itself when to use subagents, as always, and you can ask for them: *"Have three subagents look for bugs, one in each folder."*
 
 <img src="docs/images/agents.png" width="620" alt="Claude says that three Gemini subagents are now looking for bugs, one in each folder, and that it will check what they report">
 
@@ -115,7 +115,7 @@ A script checked every result, and all of them were right.
 - **Compared with Claude working alone**, they took only 3 to 27% off, and the job took 2 to 9 times as long. For jobs of this size, you don't need subagents.
 - **Gemini's limit gets used up too:** one such job took about 10 to 40% of the 5-hour limit of Google AI Pro.
 
-<sub>Measured on 26 December 2026 on Linux, with three subagents for each job, Opus 5.6 at medium effort and Gemini Neon at extra high effort. The table shows the middle value: three runs of Claude alone, two with Claude's subagents, and one or two with Gemini's.</sub>
+<sub>Measured on 26 December 2026 with version 1.1.0 on Linux, with three subagents for each job, Opus 5.6 at medium effort and Gemini Neon at extra high effort. The table shows the middle value: three runs of Claude alone, two with Claude's subagents, and one or two with Gemini's.</sub>
 
 ## The Gemini agents
 
@@ -126,7 +126,7 @@ A script checked every result, and all of them were right.
 | `gemini-hydrogen` | Gemini Hydrogen, extra high | when Neon is slow or limited |
 | `gemini-carbon` | Gemini Carbon, high | a second opinion |
 
-**You can change all of it:** the order, the default, the models, the effort, what the agents may do, and the rules that tell Claude when to use them. The easiest way is to tell Claude, for example *"Make Helium my default Gemini subagent."* Or edit one small file: **[Change your Gemini subagents](docs/configuration.md)**.
+**You can change all of it:** the order, the default, the models, the effort, and what the agents may do. The easiest way is to tell Claude, for example *"Make Helium my default Gemini subagent."* Or edit one small file: **[Change your Gemini subagents](docs/configuration.md)**.
 
 ## What Gemini may do on your computer
 
@@ -164,7 +164,7 @@ Then Claude Code's rules don't allow it, you said no, or nobody could be asked, 
 <details>
 <summary><b>"The safety classifier was unavailable when reviewing this subagent's work"</b></summary>
 
-You see this note in auto mode, with every Gemini report. Claude Code's safety check covers only what Claude does, so it asks Claude to check Gemini's work carefully. Claude is told to do that anyway.
+You see this note in auto mode, with every Gemini report. Claude Code's safety check covers only what Claude does, so it asks Claude to check Gemini's work carefully.
 </details>
 
 <details>

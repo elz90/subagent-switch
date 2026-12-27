@@ -1,5 +1,13 @@
 # Changes
 
+## 1.2.0 – 2026-12-27
+
+**Claude gets no more instructions.**
+
+- With the switch on Gemini, Claude used to get a page of rules: when to use subagents, how to describe a task, and to check the results. Today's models know all that, and [Anthropic advises](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices#subagent-orchestration) to let them decide. So Claude now uses Gemini's agents as it does its own. The few things it can't know are in their descriptions.
+- Because of that, Claude may do more jobs itself. If you'd like it to hand over more, [tell it so](docs/configuration.md#rulesmd-have-claude-hand-over-more) in a sentence. Your own `rules.md` works as before.
+- If your Gemini limit runs out, Claude hears that only you can switch back.
+
 ## 1.1.1 – 2026-12-26
 
 - On Windows, Gemini can look around again in tasks that may only look, as in plan mode. In the desktop app, every command was refused there, even `Get-ChildItem`, so Gemini had to guess the names of files.

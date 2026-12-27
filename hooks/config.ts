@@ -204,9 +204,8 @@ export async function readLimits($: EngineInterface): Promise<{ left: number; un
     .filter(({ left }) => left >= 0).sort((a, b) => a.until - b.until)
 }
 
-/** What Claude is told about using Gemini: the person's own rules.md, or this mod's. */
+/** What the person wants Claude to know about using Gemini, if they've written that down. */
 export async function readRules($: EngineInterface) {
   const own = `${(await places($)).own}/rules.md`
-  const text = await $.fs.read((await $.fs.exists(own)) ? own : `${$.plugin.root}/rules.md`)
-  return text.replaceAll('{default}', defaultType()).trim()
+  return (await $.fs.exists(own)) ? (await $.fs.read(own)).replaceAll('{default}', defaultType()).trim() : ''
 }

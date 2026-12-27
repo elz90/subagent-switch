@@ -66,6 +66,7 @@ const NEEDS_PERSON = "It needs the user's permission."
 const RAN_OUT = /(?:^|\n)\W*(?:\w+ )?quota reached\.[^\n]*\bresets in (?:\d+[dhms] ?)+\W*$/i
 const UNFINISHED =
   "Gemini did not finish: its limit ran out in the middle of the job. Whatever it has done or said so far is incomplete, so don't take the job as done. When the limit has reset, a message to this agent makes it go on where it stopped."
+const HOW_TO_SWITCH = 'Until then, only the user can switch the subagents to Claude, with the "Subagents" button or /subagents claude.'
 
 // How many messages the last request of the main conversation carried.
 let mainMessages = 0
@@ -214,11 +215,15 @@ export const register: Register = on => {
         inputSchema: { type: 'object', additionalProperties: true },
       })
     }
-    for (const { name, model, use } of config().agents) {
+    // What Claude can't know about them. The rest it knows, as for its own agents.
+    const facts =
+      ' Like all Gemini agents, it has file, shell and internet access, can watch videos and listen to recordings, and has none of your connected tools (MCP). Tasks go to Google, so leave out passwords and keys. ' +
+      'Optional first lines of the prompt: "effort: low|medium|high|xhigh", and "access: read-only" for a task that only looks at files. It can\'t open web pages then.'
+    for (const [i, { name, model, use }] of config().agents.entries()) {
       await $.agent.register({
         name,
         model,
-        description: `${use} Runs on ${model} with file, shell and internet access. Optional first lines of the prompt: "effort: low|medium|high|xhigh", "access: read-only".`,
+        description: `${use} Runs on ${model}.${i ? '' : facts}`,
         prompt: `This agent is answered by Gemini through the ${PLUGIN} mod.`,
         tools: ROWS.map(row => toolName(row.name)),
         omitClaudeMd: true,
@@ -474,7 +479,7 @@ export const register: Register = on => {
             continue
           }
           if (status === 'SUCCESS') await keepTask($, agentId, undefined)
-          const problem = limit ? `\n\n${UNFINISHED}` : status === 'SUCCESS' ? (answer.trim() ? '' : 'Gemini finished without a word.') : `\n\nGemini did not finish: ${status}. ${error ?? run.stderr.trim()}`
+          const problem = limit ? `\n\n${UNFINISHED} ${HOW_TO_SWITCH}` : status === 'SUCCESS' ? (answer.trim() ? '' : 'Gemini finished without a word.') : `\n\nGemini did not finish: ${status}. ${error ?? run.stderr.trim()}${/quota reached/i.test(error ?? '') ? ` ${HOW_TO_SWITCH}` : ''}`
           release($, agentId, run)
           await noteLimit($, limit ?? (status === 'SUCCESS' ? '' : problem)).catch(() => undefined)
           return yield* finish(`${problem}${refusals(run)}\n\n${closing(run, limit ? 'UNFINISHED' : status)}`, takeUsage(run))
